@@ -230,8 +230,11 @@ export class ZKTecoAdapter extends BaseAdapter {
         return "INFO";
       case "check":
         return "CHECK";
-      case "pull_attendance":
-        return "DATA QUERY ATTLOG";
+      case "pull_attendance": {
+        const start = payload.startTime || "2020-01-01 00:00:00";
+        const end = payload.endTime || "2035-12-31 23:59:59";
+        return `DATA QUERY ATTLOG StartTime=${start}\tEndTime=${end}`;
+      }
       case "pull_users":
         return "DATA QUERY USERINFO";
       case "reboot":

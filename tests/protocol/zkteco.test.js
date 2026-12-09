@@ -117,7 +117,10 @@ test("serializeCommand emits real ADMS opcodes", () => {
   const reg = createProtocolRegistry();
   const a = reg.byManufacturer("ZKTeco");
   assert.equal(a.serializeCommand("read_info", {}), "INFO");
-  assert.equal(a.serializeCommand("pull_attendance", {}), "DATA QUERY ATTLOG");
+  assert.equal(
+    a.serializeCommand("pull_attendance", {}),
+    "DATA QUERY ATTLOG StartTime=2020-01-01 00:00:00\tEndTime=2035-12-31 23:59:59"
+  );
   assert.equal(a.serializeCommand("pull_users", {}), "DATA QUERY USERINFO");
   assert.equal(a.serializeCommand("check", {}), "CHECK");
 });
