@@ -1,0 +1,175 @@
+# ==============================================================================
+# Development stack: gateway + self-hosted Supabase + RabbitMQ.
+# Ports are published here for local development; DO NOT use defaults in prod.
+# ==============================================================================
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: psync-biometric-gateway:dev
+    restart: unless-stopped
+    command: ["node", "--watch", "src/server/index.js"]
+    environment:
+      NODE_ENV: development
+      LOG_LEVEL: debug
+      HOST: 0.0.0.0
+      DEVICE_HTTP_PORT: "8080"
+      MGMT_PORT: "8081"
+      DATABASE_URL: postgres://postgres:${DB_PASSWORD:-dev-supabase-postgres-pw}@supabase-db:5432/postgres
+      SUPABASE_URL: http://supabase-kong:8000
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjIwMDAwMDAwMDB9.Bkl242lx9NpQldtHhWcZ2ufuhXfbOyze55dRcOKDJDY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MjAwMDAwMDAwMH0.0j3JeP2MwMi8RdqHuTjkEz3g9E3cxIiKKzNJSBwgDrA}
+      RABBITMQ_URL: amqp://gateway:gateway@rabbitmq:5672
+      GYMOS_BASE_URL: ${GYMOS_BASE_URL:-http://host.docker.internal:3000}
+      GYMOS_SHARED_SECRET: ${GYMOS_SHARED_SECRET:-dev-gymos-secret}
+      MGMT_API_TOKEN: ${MGMT_API_TOKEN:-dev-mgmt-token}
+    ports:
+      - "18080:8080"   # device listener (legacy HTTP)
+      - "18081:8081"   # management API
+    volumes:
+      - ./src:/app/src
+      - ./migrations:/app/migrations
+      - ./simulator:/app/simulator
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - gateway_net
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: gateway
+      RABBITMQ_DEFAULT_PASS: gateway
+    ports:
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # RabbitMQ Management UI
+    volumes:
+      - gateway_rabbitmq_dev:/var/lib/rabbitmq
+    networks:
+      - gateway_net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  supabase-db:
+    image: supabase/postgres:15.8.1.085
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - listen_addresses=*
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGPASSWORD: ${DB_PASSWORD:-dev-supabase-postgres-pw}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-dev-supabase-postgres-pw}
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${SUPABASE_JWT_SECRET:-dev-supabase-jwt-secret-min-32-chars!!}
+      JWT_EXP: 3600
+    ports:
+      - "54322:5432"    # Self-hosted Supabase Postgres
+    volumes:
+      - supabase_pgdata_dev:/var/lib/postgresql/data
+      - ./docker/supabase/init-roles.sh:/docker-entrypoint-initdb.d/99-psync-roles.sh:ro
+    networks:
+      - gateway_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  supabase-rest:
+    image: postgrest/postgrest:v12.2.3
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${DB_PASSWORD:-dev-supabase-postgres-pw}@supabase-db:5432/postgres
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET:-dev-supabase-jwt-secret-min-32-chars!!}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+    networks:
+      - gateway_net
+
+  supabase-meta:
+    image: supabase/postgres-meta:v0.84.2
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: supabase-db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: supabase_admin
+      PG_META_DB_PASSWORD: ${DB_PASSWORD:-dev-supabase-postgres-pw}
+    networks:
+      - gateway_net
+
+  supabase-kong:
+    image: kong:2.8.1
+    restart: unless-stopped
+    depends_on:
+      supabase-rest:
+        condition: service_started
+      supabase-meta:
+        condition: service_started
+    ports:
+      - "54321:8000"    # Supabase REST/Kong API Gateway
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /tmp/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjIwMDAwMDAwMDB9.Bkl242lx9NpQldtHhWcZ2ufuhXfbOyze55dRcOKDJDY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MjAwMDAwMDAwMH0.0j3JeP2MwMi8RdqHuTjkEz3g9E3cxIiKKzNJSBwgDrA}
+    entrypoint: sh -c 'sed -e "s|\$${SUPABASE_ANON_KEY}|'"$$SUPABASE_ANON_KEY"'|g" -e "s|\$${SUPABASE_SERVICE_ROLE_KEY}|'"$$SUPABASE_SERVICE_ROLE_KEY"'|g" /var/lib/kong/temp.yml > /tmp/kong.yml && /docker-entrypoint.sh kong docker-start'
+    volumes:
+      - ./docker/supabase/kong.yml:/var/lib/kong/temp.yml:ro
+    networks:
+      - gateway_net
+
+  supabase-studio:
+    image: supabase/studio:20241202-71e5240
+    restart: unless-stopped
+    depends_on:
+      supabase-kong:
+        condition: service_started
+      supabase-meta:
+        condition: service_started
+    ports:
+      - "54323:3000"    # Supabase Studio UI
+    environment:
+      STUDIO_PG_META_URL: http://supabase-meta:8080
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-dev-supabase-postgres-pw}
+      DEFAULT_ORGANIZATION_NAME: PSync
+      DEFAULT_PROJECT_NAME: Gateway
+      SUPABASE_URL: http://supabase-kong:8000
+      SUPABASE_PUBLIC_URL: http://127.0.0.1:54321
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjIwMDAwMDAwMDB9.Bkl242lx9NpQldtHhWcZ2ufuhXfbOyze55dRcOKDJDY}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MjAwMDAwMDAwMH0.0j3JeP2MwMi8RdqHuTjkEz3g9E3cxIiKKzNJSBwgDrA}
+    networks:
+      - gateway_net
+
+networks:
+  gateway_net:
+    driver: bridge
+
+volumes:
+  supabase_pgdata_dev:
+  gateway_rabbitmq_dev:

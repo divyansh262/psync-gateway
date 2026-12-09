@@ -1,0 +1,185 @@
+# ==============================================================================
+# PSync Biometric Gateway - production stack
+#   - gateway: the Node/Fastify app (device listener 8080, mgmt listener 8081)
+#   - rabbitmq: durable AMQP broker for attendance forwarding + retry/DLQ
+#   - supabase-db / rest / meta / kong / studio: self-hosted Supabase stack
+#   - caddy: TLS reverse proxy for connect.psync.tech (443) + legacy 80
+# ==============================================================================
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: psync-biometric-gateway:1.0.0
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      HOST: 0.0.0.0
+      DEVICE_HTTP_PORT: "8080"
+      MGMT_PORT: "8081"
+      DATABASE_URL: postgres://postgres:${DB_PASSWORD:?set DB_PASSWORD in .env}@supabase-db:5432/postgres
+      SUPABASE_URL: http://supabase-kong:8000
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?set SUPABASE_ANON_KEY in .env}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?set SUPABASE_SERVICE_ROLE_KEY in .env}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-gateway}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbitmq:5672
+      GYMOS_BASE_URL: ${GYMOS_BASE_URL:-https://psync.tech}
+      GYMOS_SHARED_SECRET: ${GYMOS_SHARED_SECRET:?set GYMOS_SHARED_SECRET in .env}
+      MGMT_API_TOKEN: ${MGMT_API_TOKEN:?set MGMT_API_TOKEN in .env}
+      OFFLINE_AFTER_SECONDS: ${OFFLINE_AFTER_SECONDS:-300}
+      OUTBOX_INTERVAL_MS: ${OUTBOX_INTERVAL_MS:-5000}
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    expose:
+      - "8080"
+      - "8081"
+    networks:
+      - gateway_net
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-gateway}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - gateway_rabbitmq:/var/lib/rabbitmq
+    expose:
+      - "5672"
+      - "15672"
+    networks:
+      - gateway_net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+
+  supabase-db:
+    image: supabase/postgres:15.8.1.085
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - listen_addresses=*
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGPASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${SUPABASE_JWT_SECRET:?set SUPABASE_JWT_SECRET in .env}
+      JWT_EXP: 3600
+    volumes:
+      - supabase_pgdata:/var/lib/postgresql/data
+      - ./docker/supabase/init-roles.sh:/docker-entrypoint-initdb.d/99-psync-roles.sh:ro
+    expose:
+      - "5432"
+    networks:
+      - gateway_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  supabase-rest:
+    image: postgrest/postgrest:v12.2.3
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${DB_PASSWORD:?set DB_PASSWORD in .env}@supabase-db:5432/postgres
+      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET:?set SUPABASE_JWT_SECRET in .env}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+    networks:
+      - gateway_net
+
+  supabase-meta:
+    image: supabase/postgres-meta:v0.84.2
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: supabase-db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: supabase_admin
+      PG_META_DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    networks:
+      - gateway_net
+
+  supabase-kong:
+    image: kong:2.8.1
+    restart: unless-stopped
+    depends_on:
+      supabase-rest:
+        condition: service_started
+      supabase-meta:
+        condition: service_started
+    expose:
+      - "8000"
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /tmp/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?set SUPABASE_ANON_KEY in .env}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?set SUPABASE_SERVICE_ROLE_KEY in .env}
+    entrypoint: sh -c 'sed -e "s|\$${SUPABASE_ANON_KEY}|'"$$SUPABASE_ANON_KEY"'|g" -e "s|\$${SUPABASE_SERVICE_ROLE_KEY}|'"$$SUPABASE_SERVICE_ROLE_KEY"'|g" /var/lib/kong/temp.yml > /tmp/kong.yml && /docker-entrypoint.sh kong docker-start'
+    volumes:
+      - ./docker/supabase/kong.yml:/var/lib/kong/temp.yml:ro
+    networks:
+      - gateway_net
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - gateway
+    networks:
+      - gateway_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  gateway_net:
+    driver: bridge
+
+volumes:
+  supabase_pgdata:
+  gateway_rabbitmq:
+  caddy_data:
+  caddy_config:

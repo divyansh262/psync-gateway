@@ -1,0 +1,31 @@
+{
+  "name": "psync-biometric-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PSync Biometric Gateway - native ADMS/PUSH device connectivity for PSync GymOS",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server/index.js",
+    "dev": "node --watch src/server/index.js",
+    "migrate": "node src/database/migrate-cli.js",
+    "migrate:up": "node src/database/migrate-cli.js up",
+    "migrate:status": "node src/database/migrate-cli.js status",
+    "simulator": "node simulator/index.js",
+    "test": "node --test --test-concurrency=1 tests/unit tests/protocol tests/simulator",
+    "test:integration": "node --test --test-concurrency=1 tests/integration",
+    "test:all": "node --test --test-concurrency=1 tests/unit tests/protocol tests/simulator tests/integration",
+    "test:load": "node tests/load/run.js",
+    "lint": "node scripts/lint.js"
+  },
+  "dependencies": {
+    "amqplib": "^2.4.3",
+    "fastify": "^5.2.1",
+    "pg": "^8.13.1",
+    "pino": "^9.6.0",
+    "prom-client": "^15.1.3",
+    "zod": "^3.24.1"
+  }
+}

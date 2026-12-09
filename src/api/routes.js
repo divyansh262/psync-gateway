@@ -1,0 +1,188 @@
+// Versioned management API (GymOS -> gateway). All routes require the
+// management token. These are application routes, NOT device firmware endpoints.
+import { z } from "zod";
+import { Errors } from "../utils/errors.js";
+
+const claimSchema = z.object({
+  device_id: z.string().uuid(),
+  gym_id: z.string().uuid(),
+  branch_id: z.string().uuid().optional().nullable(),
+  claim_token: z.string().optional(),
+});
+
+const configSchema = z.object({
+  timezone: z.string().optional(),
+  expected_heartbeat_seconds: z.number().int().positive().optional(),
+  operating_hours: z
+    .object({ enabled: z.boolean(), open: z.string(), close: z.string(), tz: z.string().optional() })
+    .optional(),
+});
+
+const commandSchema = z.object({
+  command_type: z.enum(["set_time", "read_info", "sync_users", "delete_user", "disable_user", "enable_user"]),
+  payload: z.record(z.any()).default({}),
+});
+
+const mappingSchema = z.object({
+  device_user_id: z.string().min(1),
+  member_id: z.string().uuid(),
+  member_code: z.string().optional(),
+  full_name: z.string().optional(),
+});
+
+export default async function apiRoutes(app, opts) {
+  const {
+    config, health, deviceRegistry, discovery, attendanceRepo, telemetryRepo,
+    heartbeatRepo, eventRepo, commandService, alertService, mappingRepo, deviceRepo, gymos, healthService,
+  } = opts;
+
+  // Health endpoints are registered on the management instance (public) in
+  // app.js, NOT here, so they are not behind management auth.
+
+  // Everything below requires management auth.
+  app.addHook("preHandler", app.requireManagementAuth);
+
+  // ---- Discovery / devices ----
+  app.get("/api/v1/devices/discovered", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { devices: await discovery.listDiscovered({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+  });
+
+  app.get("/api/v1/devices", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), status: z.string().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { devices: await deviceRegistry.list({ gymId: q.gym_id, status: q.status, limit: q.limit, offset: q.offset }) };
+  });
+
+  app.get("/api/v1/devices/:id", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { device: await deviceRegistry.get(id) };
+  });
+
+  app.post("/api/v1/devices/claim", async (req) => {
+    const body = claimSchema.parse(req.body);
+    const device = await deviceRegistry.claim({
+      deviceId: body.device_id, gymId: body.gym_id, branchId: body.branch_id ?? null,
+      claimedBy: req.auth?.userId || null, claimToken: body.claim_token,
+    });
+    return { device };
+  });
+
+  app.post("/api/v1/devices/:id/disable", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { device: await deviceRegistry.disable(id, req.auth?.userId || null) };
+  });
+
+  app.post("/api/v1/devices/:id/reassign", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z.object({ gym_id: z.string().uuid(), branch_id: z.string().uuid().optional().nullable() }).parse(req.body);
+    return { device: await deviceRegistry.reassign({ deviceId: id, gymId: body.gym_id, branchId: body.branch_id ?? null, approvedBy: req.auth?.userId || null }) };
+  });
+
+  app.patch("/api/v1/devices/:id/config", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = configSchema.parse(req.body);
+    return { device: await deviceRegistry.setConfig(id, body) };
+  });
+
+  // ---- Telemetry ----
+  app.get("/api/v1/devices/:id/telemetry", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { telemetry: await telemetryRepo.list(id) };
+  });
+  app.get("/api/v1/devices/:id/heartbeats", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { heartbeats: await heartbeatRepo.recent(id) };
+  });
+  app.get("/api/v1/devices/:id/events", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { events: await eventRepo.list(id) };
+  });
+  app.get("/api/v1/devices/:id/health", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const h = await healthService.deviceHealth(id);
+    if (!h) throw Errors.notFound("Device not found");
+    return h;
+  });
+  app.get("/api/v1/devices/:id/statistics", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return healthService.statistics(id);
+  });
+
+  // ---- Attendance ----
+  app.get("/api/v1/devices/:id/attendance", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const q = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listByDevice({ deviceId: id, ...q }) };
+  });
+  app.get("/api/v1/attendance/unmatched", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listUnmatched({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+  });
+  app.get("/api/v1/attendance/failed", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listFailed({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+  });
+
+  // ---- Member mapping (device_user_id <-> GymOS member) ----
+  app.get("/api/v1/devices/:id/members", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { mappings: await mappingRepo.listByDevice(id) };
+  });
+  app.post("/api/v1/devices/:id/members", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const device = await deviceRegistry.get(id);
+    if (!device.gym_id) {
+      throw Errors.conflict("Device must be claimed to a gym before mapping members");
+    }
+    const body = mappingSchema.parse(req.body);
+    const m = await mappingRepo.upsert({
+      gymId: device.gym_id, branchId: device.branch_id, deviceId: id,
+      deviceUserId: body.device_user_id, memberId: body.member_id,
+      memberCode: body.member_code, fullName: body.full_name,
+    });
+    return { mapping: m };
+  });
+  app.delete("/api/v1/devices/:id/members/:userId", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { userId } = z.object({ userId: z.string().min(1) }).parse(req.params);
+    await mappingRepo.delete(id, userId);
+    return { ok: true };
+  });
+
+  // ---- Commands ----
+  app.get("/api/v1/devices/:id/commands", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { commands: await commandService.list(id) };
+  });
+  app.post("/api/v1/devices/:id/commands", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = commandSchema.parse(req.body);
+    const cmd = await commandService.enqueue({ deviceId: id, commandType: body.command_type, payload: body.payload, createdBy: req.auth?.userId || null });
+    return { command: cmd };
+  });
+  app.get("/api/v1/commands/:id", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { command: await commandService.get(id) };
+  });
+  app.post("/api/v1/commands/:id/retry", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { command: await commandService.retry(id) };
+  });
+
+  // ---- Monitoring ----
+  app.get("/api/v1/metrics", async (_req, reply) => {
+    const { register } = await import("../metrics/registry.js");
+    reply.type(register.contentType);
+    return register.metrics();
+  });
+  app.get("/api/v1/alerts", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), status: z.string().default("open") }).parse(req.query);
+    return { alerts: await alertService.list({ gymId: q.gym_id, status: q.status }) };
+  });
+
+  // ---- GymOS member directory (proxy for mapping UI) ----
+  app.get("/api/v1/gymos/members", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid(), branch_id: z.string().uuid().optional() }).parse(req.query);
+    return gymos.listMembers(q.gym_id, q.branch_id);
+  });
+}

@@ -1,0 +1,164 @@
+// ZKTeco / eSSL ADMS "PUSH" protocol adapter.
+//
+// Implemented from the widely-documented ADMS PUSH behaviours:
+//   * Registration : GET  /iclock/cdata?SN=..&options=all&push=1   -> "OK"
+//   * Attendance   : POST /iclock/cdata?SN=..&table=attlog         -> "OK: n"
+//   * Oper log     : POST /iclock/cdata?SN=..&table=operlog        -> "OK: n"
+//   * Poll         : GET  /iclock/getrequest?SN=..&INFO=..         -> "OK" | cmds
+//   * Cmd results  : POST /iclock/devicecmd (form/tab)             -> "OK"
+//
+// The attlog line format is:  pin \t time(YYYYMMDDHHmmss) \t status \t verify [ \t workcode ]
+// Command push byte-format (C: / devicecmd) is marked verify:"device" and must be
+// confirmed against real firmware before production use.
+import { BaseAdapter } from "../base/index.js";
+import { parsePackedTime } from "../../utils/time.js";
+
+const VERIFY_METHODS = {
+  0: "password",
+  1: "fingerprint",
+  2: "card",
+  3: "palm",
+  4: "fingerprint_password",
+  5: "card_password",
+  15: "face",
+  16: "face_card",
+  17: "face_password",
+  20: "face",
+  21: "face",
+  22: "face",
+  23: "face",
+};
+
+export class ZKTecoAdapter extends BaseAdapter {
+  constructor() {
+    super({
+      manufacturer: "ZKTeco",
+      models: ["MB20", "MB460", "iFace", "SpeedFace", "eSSL (compatible)"],
+      firmware: [],
+      protocol: "ADMS",
+      protocolVersion: "PUSH-1.0",
+      endpoints: ["/iclock/cdata", "/iclock/getrequest", "/iclock/devicecmd", "/iclock/registry"],
+      capabilities: {
+        setTime: true, // verify:"device"
+        readInfo: true,
+        syncUsers: true, // verify:"device"
+        deleteUser: true, // verify:"device"
+        disableUser: true, // verify:"device"
+        enrollFingerprint: false,
+        enrollFace: false,
+      },
+    });
+  }
+
+  matches(req) {
+    const url = req.url || "";
+    return url.startsWith("/iclock/");
+  }
+
+  parseHandshake(ctx) {
+    const q = ctx.query || {};
+    const serial = q.SN || q.sn || null;
+    if (!serial) return null;
+    // options=all&push=1 ; some firmware sends top-level &ver=..&mfr=..&model=..
+    const opts = String(q.options || "");
+    const verMatch = opts.match(/ver=([^&]+)/i) || (q.ver ? [null, q.ver] : null);
+    const mfrMatch = opts.match(/mfr=([^&]+)/i) || (q.mfr ? [null, q.mfr] : null);
+    return {
+      serial: String(serial).trim(),
+      manufacturer: mfrMatch ? mfrMatch[1] : "ZKTeco",
+      model: q.model || null,
+      firmware: verMatch ? verMatch[1] : q.ver || null,
+      protocol: "ADMS",
+      protocolVersion: "PUSH-1.0",
+      deviceName: q.name || null,
+      raw: { query: q },
+    };
+  }
+
+  parseAttendance(ctx) {
+    const q = ctx.query || {};
+    const table = q.table || "";
+    const body = ctx.body || "";
+    const punches = [];
+    if (table !== "attlog" && table !== "operlog") {
+      // Unknown table: capture nothing sensitive, return empty.
+      return punches;
+    }
+    const lines = String(body).split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const cols = line.split("\t");
+      if (cols.length < 2) continue;
+      const deviceUserId = (cols[0] || "").trim();
+      const timeRaw = (cols[1] || "").trim();
+      const status = cols[2] ? cols[2].trim() : "";
+      const verify = cols[3] ? cols[3].trim() : "";
+      const workcode = cols[4] ? cols[4].trim() : "";
+      const packed = parsePackedTime(timeRaw);
+      if (!deviceUserId || !packed) continue;
+      punches.push({
+        deviceUserId,
+        timeRaw,
+        // Packed time is device-local wall clock; conversion happens in the
+        // attendance service using the device timezone.
+        punchedAtLocal: packed,
+        verifyMethod: VERIFY_METHODS[verify] || (verify !== "" ? `code_${verify}` : "unknown"),
+        verifyCode: verify,
+        status,
+        workcode,
+        sourceTable: table,
+      });
+    }
+    return punches;
+  }
+
+  attendanceAck(count) {
+    return `OK: ${count}`;
+  }
+
+  handshakeAck() {
+    return "OK";
+  }
+
+  // Command push is firmware-specific. We return the documented tab/C: shape but
+  // flag it for real-device verification.
+  buildCommandResponse(_device, commands) {
+    if (!commands || !commands.length) return "OK";
+    // verify:"device" - exact framing differs per firmware.
+    return commands
+      .map((c) => `C:${c.id}:${this.serializeCommand(c.command_type, c.command_payload)}`)
+      .join("\r\n");
+  }
+
+  serializeCommand(type, payload) {
+    switch (type) {
+      case "set_time":
+        return `GETDEVICEINFO`; // placeholder, verify:"device"
+      case "sync_users":
+        return `UPDATEUSER`;
+      case "delete_user":
+        return `DELETEDATA:${payload.deviceUserId || ""}`;
+      case "disable_user":
+        return `DISABLEUSER:${payload.deviceUserId || ""}`;
+      default:
+        return String(type).toUpperCase();
+    }
+  }
+
+  parseCommandResult(ctx) {
+    // devicecmd upload: form or tab separated id/result/cmd.
+    const out = [];
+    const body = String(ctx.body || "");
+    const q = ctx.query || {};
+    if (q.id) {
+      out.push({ id: q.id, result: q.result || "", cmd: q.cmd || "" });
+      return out;
+    }
+    for (const line of body.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const cols = line.split("\t");
+      if (cols.length >= 2) out.push({ id: cols[0].trim(), result: cols[1].trim(), cmd: "" });
+    }
+    return out;
+  }
+}

@@ -1,0 +1,31 @@
+# PSync Biometric Gateway - Caddy reverse proxy
+# Terminates TLS for connect.psync.tech and proxies:
+#   * /iclock/*  -> device listener (legacy HTTP devices, but reachable over TLS too)
+#   * everything else -> management API (token-protected)
+#
+# DNS: point connect.psync.tech A/AAAA record at this server's public IP.
+# Caddy will automatically obtain and renew a Let's Encrypt certificate.
+
+connect.psync.tech {
+	encode zstd gzip
+
+	# Device (ADMS/PUSH) traffic. Devices speak plain HTTP; Caddy adds TLS.
+	handle /iclock/* {
+		reverse_proxy gateway:8080
+	}
+
+	# Legacy devices that cannot do TLS can use plain HTTP on port 80.
+	# (Caddy serves 80 automatically; the handle above still applies.)
+
+	# Management API + health.
+	handle {
+		reverse_proxy gateway:8081
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+	}
+}
