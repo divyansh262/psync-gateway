@@ -11,7 +11,17 @@
 // Command push byte-format (C: / devicecmd) is marked verify:"device" and must be
 // confirmed against real firmware before production use.
 import { BaseAdapter } from "../base/index.js";
-import { parsePackedTime } from "../../utils/time.js";
+import { deviceLocalToUtc, parsePackedTime } from "../../utils/time.js";
+
+function parseDeviceTimestamp(raw) {
+  return parsePackedTime(raw) || deviceLocalToUtc(raw, "UTC");
+}
+
+function firmwareFromInfo(info) {
+  if (!info || /^all$/i.test(String(info).trim())) return null;
+  const first = String(info).split(",")[0]?.trim();
+  return first || null;
+}
 
 const VERIFY_METHODS = {
   0: "password",
@@ -63,13 +73,14 @@ export class ZKTecoAdapter extends BaseAdapter {
     const opts = String(q.options || "");
     const verMatch = opts.match(/ver=([^&]+)/i) || (q.ver ? [null, q.ver] : null);
     const mfrMatch = opts.match(/mfr=([^&]+)/i) || (q.mfr ? [null, q.mfr] : null);
+    const infoFirmware = firmwareFromInfo(q.INFO || q.info);
     return {
       serial: String(serial).trim(),
       manufacturer: mfrMatch ? mfrMatch[1] : "ZKTeco",
       model: q.model || null,
-      firmware: verMatch ? verMatch[1] : q.ver || null,
+      firmware: verMatch ? verMatch[1] : q.ver || infoFirmware || null,
       protocol: "ADMS",
-      protocolVersion: "PUSH-1.0",
+      protocolVersion: q.pushver ? `PUSH-${String(q.pushver).trim()}` : "PUSH-1.0",
       deviceName: q.name || null,
       raw: { query: q },
     };
@@ -77,7 +88,7 @@ export class ZKTecoAdapter extends BaseAdapter {
 
   parseAttendance(ctx) {
     const q = ctx.query || {};
-    const table = q.table || "";
+    const table = String(q.table || "").toLowerCase();
     const body = ctx.body || "";
     const punches = [];
     if (table !== "attlog" && table !== "operlog") {
@@ -94,7 +105,7 @@ export class ZKTecoAdapter extends BaseAdapter {
       const status = cols[2] ? cols[2].trim() : "";
       const verify = cols[3] ? cols[3].trim() : "";
       const workcode = cols[4] ? cols[4].trim() : "";
-      const packed = parsePackedTime(timeRaw);
+      const packed = parseDeviceTimestamp(timeRaw);
       if (!deviceUserId || !packed) continue;
       punches.push({
         deviceUserId,
@@ -156,6 +167,12 @@ export class ZKTecoAdapter extends BaseAdapter {
     }
     for (const line of body.split(/\r?\n/)) {
       if (!line.trim()) continue;
+      if (!line.includes("\t") && line.includes("=")) {
+        const kv = Object.fromEntries(new URLSearchParams(line.trim()));
+        const id = (kv.ID || kv.id || "").trim();
+        if (id) out.push({ id, result: (kv.Return ?? kv.result ?? "").trim(), cmd: (kv.CMD || kv.cmd || "").trim() });
+        continue;
+      }
       const cols = line.split("\t");
       if (cols.length >= 2) out.push({ id: cols[0].trim(), result: cols[1].trim(), cmd: "" });
     }

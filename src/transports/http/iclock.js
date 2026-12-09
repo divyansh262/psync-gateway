@@ -11,8 +11,19 @@ function clientIp(req) {
   return req.ip || req.socket?.remoteAddress || null;
 }
 
+function normalizeEndpoint(rawPath) {
+  return String(rawPath || "").replace(/\.aspx$/i, "").toLowerCase();
+}
+
 export default async function iclockRoutes(app, opts) {
   const { registry, discovery, attendance, commandService: commands, deviceRepo, eventRepo, config, logger } = opts;
+
+  // Legacy ADMS firmware may POST tab-delimited text with form or binary content-types.
+  app.addContentTypeParser(
+    ["application/x-www-form-urlencoded", "application/octet-stream"],
+    { parseAs: "string" },
+    (_req, body, done) => done(null, body)
+  );
 
   // Register a catch-all for the /iclock prefix (all methods).
   app.all("/iclock/*", async (req, reply) => {
@@ -20,6 +31,7 @@ export default async function iclockRoutes(app, opts) {
     const requestId = req.id;
     const ip = clientIp(req);
     const endpoint = req.url.split("?")[0];
+    const route = normalizeEndpoint(endpoint);
     const method = req.method;
 
     // 1. Resolve adapter.
@@ -51,13 +63,13 @@ export default async function iclockRoutes(app, opts) {
       sourceIp: ip, sourcePort: req.socket?.remotePort || null, requestId, endpoint,
     });
 
-    const table = (req.query && req.query.table) || "";
+    const table = String(req.query?.table || "").toLowerCase();
     let body = "OK";
     let status = "ok";
 
     try {
       // 3. Route by endpoint / table.
-      if (method === "POST" && endpoint === "/iclock/cdata" && (table === "attlog" || table === "operlog")) {
+      if (method === "POST" && route === "/iclock/cdata" && (table === "attlog" || table === "operlog")) {
         const punches = adapter.parseAttendance({ query: req.query, body: req.body });
         const summary = await attendance.ingest(device, punches);
         body = adapter.attendanceAck(punches.length);
@@ -66,7 +78,7 @@ export default async function iclockRoutes(app, opts) {
           protocol: adapter.protocol, processingStatus: "processed",
           metadata: { table, received: summary.received, stored: summary.stored, duplicate: summary.duplicate, unmatched: summary.unmatched, invalid: summary.invalid },
         });
-      } else if (endpoint === "/iclock/getrequest") {
+      } else if (route === "/iclock/getrequest") {
         const { body: cmdBody } = await commands.dispatch(device);
         body = cmdBody;
         await eventRepo.record({
@@ -74,7 +86,7 @@ export default async function iclockRoutes(app, opts) {
           protocol: adapter.protocol, processingStatus: "processed",
           metadata: { info: req.query?.INFO || null },
         });
-      } else if (endpoint === "/iclock/devicecmd") {
+      } else if (route === "/iclock/devicecmd") {
         const results = adapter.parseCommandResult({ query: req.query, body: req.body });
         for (const r of results) {
           if (r.result === "OK" || r.result === "1") await commands.complete(r.id, r);

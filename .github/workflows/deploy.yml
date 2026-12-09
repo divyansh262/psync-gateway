@@ -1,0 +1,61 @@
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: prod-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: test + lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  deploy:
+    name: ssh + rebuild vps
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: SSH into VPS and run scripts/deploy.sh
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || '22' }}
+          script_stop: true
+          script: |
+            set -e
+            cd "${{ secrets.DEPLOY_PATH || '/opt/psync-gateway' }}"
+            ./scripts/deploy.sh
+
+      - name: Smoke check public health endpoint
+        if: success()
+        run: |
+          set -e
+          HOST="${{ secrets.PUBLIC_HOST || secrets.SSH_HOST }}"
+          for i in $(seq 1 12); do
+            if curl -fsS "http://${HOST}/health/ready" > /dev/null; then
+              echo "✓ http://${HOST}/health/ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "✗ /health/ready never returned 200" >&2
+          exit 1

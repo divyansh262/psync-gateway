@@ -52,3 +52,34 @@ test("non-attlog tables produce no punches", () => {
   const a = reg.byManufacturer("ZKTeco");
   assert.equal(a.parseAttendance({ query: { table: "operlog2" }, body: "x" }).length, 0);
 });
+
+test("attlog handles uppercase table and YYYY-MM-DD HH:MM:SS timestamps from pushver 2.4.1", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("eSSL");
+  const body = "101\t2026-12-09 19:30:00\t0\t1\t\n102\t2026-12-09 19:31:00\t0\t15\t";
+  const punches = a.parseAttendance({ query: { table: "ATTLOG" }, body });
+  assert.equal(punches.length, 2);
+  assert.equal(punches[0].deviceUserId, "101");
+  assert.equal(punches[0].timeRaw, "2026-12-09 19:30:00");
+  assert.equal(punches[0].verifyMethod, "fingerprint");
+  assert.equal(punches[1].verifyMethod, "face");
+});
+
+test("handshake parses firmware from INFO and protocolVersion from pushver", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const hs = a.parseHandshake({
+    query: { SN: "EUF7263000673", pushver: "2.4.1", INFO: "ZLM60-NF28VA-Ver2.0.12,1,1,11,192.168.1.31" },
+  });
+  assert.equal(hs.serial, "EUF7263000673");
+  assert.equal(hs.firmware, "ZLM60-NF28VA-Ver2.0.12");
+  assert.equal(hs.protocolVersion, "PUSH-2.4.1");
+});
+
+test("parseCommandResult handles key=value devicecmd lines", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const res = a.parseCommandResult({ query: {}, body: "ID=cmd-1&Return=0&CMD=INFO\n" });
+  assert.deepEqual(res, [{ id: "cmd-1", result: "0", cmd: "INFO" }]);
+});
+

@@ -1,0 +1,38 @@
+# Shared-Caddy override for VPS 212.90.120.156 (outbound-os-caddy owns :80/:443).
+services:
+  gateway:
+    container_name: psync-gateway
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    networks:
+      - gateway_net
+      - proxy
+
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    image: psync-gateway-dashboard:1.0.0
+    container_name: psync-gateway-dashboard
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      GATEWAY_API_URL: http://gateway:8081
+      GATEWAY_API_TOKEN: ${MGMT_API_TOKEN:?set MGMT_API_TOKEN in .env}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - gateway
+    networks:
+      - gateway_net
+      - proxy
+
+  caddy:
+    profiles:
+      - standalone-caddy
+
+networks:
+  proxy:
+    external: true
+    name: outbound-os_internal

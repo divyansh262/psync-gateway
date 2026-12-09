@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import Fastify from "fastify";
+import iclockRoutes from "../../src/transports/http/iclock.js";
+import { createProtocolRegistry } from "../../src/protocols/registry.js";
+
+function makeHarness() {
+  const calls = { ingested: [], dispatched: 0, completed: [], events: [] };
+  const app = Fastify({ logger: false });
+  const fakeDevice = { id: "dev-1", serial_number: "EUF7263000673", manufacturer: "ZKTeco", timezone: "Asia/Kolkata" };
+
+  app.register(iclockRoutes, {
+    registry: createProtocolRegistry(),
+    discovery: { async discover() { return fakeDevice; } },
+    attendance: {
+      async ingest(_dev, punches) {
+        calls.ingested.push(punches);
+        return { received: punches.length, stored: punches.length, duplicate: 0, unmatched: 0, invalid: 0 };
+      },
+    },
+    commandService: {
+      async dispatch() {
+        calls.dispatched++;
+        return { body: "C:cmd-1:GETDEVICEINFO" };
+      },
+      async complete(id, r) { calls.completed.push({ id, r }); },
+      async acknowledge() {},
+    },
+    deviceRepo: { async touch() {}, async recordFailure() {} },
+    eventRepo: { async record(ev) { calls.events.push(ev); } },
+    config: {},
+    logger: { warn() {}, error() {}, info() {} },
+  });
+
+  return { app, calls };
+}
+
+test("iclock routes .aspx attendance, getrequest, and devicecmd", async () => {
+  const { app, calls } = makeHarness();
+
+  const att = await app.inject({
+    method: "POST",
+    url: "/iclock/cdata.aspx?SN=EUF7263000673&table=ATTLOG&Stamp=9999",
+    headers: { "content-type": "text/plain" },
+    payload: "101\t2026-12-09 19:30:00\t0\t1\t\n",
+  });
+  assert.equal(att.statusCode, 200);
+  assert.equal(att.body, "OK: 1");
+  assert.equal(calls.ingested.length, 1);
+  assert.equal(calls.ingested[0][0].deviceUserId, "101");
+
+  const poll = await app.inject({
+    method: "GET",
+    url: "/iclock/getrequest.aspx?SN=EUF7263000673&INFO=ZLM60-NF28VA-Ver2.0.12,1,1",
+  });
+  assert.equal(poll.statusCode, 200);
+  assert.equal(poll.body, "C:cmd-1:GETDEVICEINFO");
+  assert.equal(calls.dispatched, 1);
+
+  const cmd = await app.inject({
+    method: "POST",
+    url: "/iclock/devicecmd.aspx?SN=EUF7263000673",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    payload: "ID=cmd-1&Return=OK&CMD=INFO",
+  });
+  assert.equal(cmd.statusCode, 200);
+  assert.equal(cmd.body, "OK");
+  assert.equal(calls.completed.length, 1);
+  assert.equal(calls.completed[0].id, "cmd-1");
+});
