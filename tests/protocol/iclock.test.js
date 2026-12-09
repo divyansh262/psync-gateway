@@ -5,7 +5,7 @@ import iclockRoutes from "../../src/transports/http/iclock.js";
 import { createProtocolRegistry } from "../../src/protocols/registry.js";
 
 function makeHarness() {
-  const calls = { ingested: [], dispatched: 0, completed: [], events: [] };
+  const calls = { ingested: [], dispatched: 0, completed: [], events: [], users: [], telemetry: [] };
   const app = Fastify({ logger: false });
   const fakeDevice = { id: "dev-1", serial_number: "EUF7263000673", manufacturer: "ZKTeco", timezone: "Asia/Kolkata" };
 
@@ -27,6 +27,8 @@ function makeHarness() {
       async acknowledge() {},
     },
     deviceRepo: { async touch() {}, async recordFailure() {} },
+    deviceUserRepo: { async upsertMany(_id, users) { calls.users.push(...users); return users.length; } },
+    telemetryRepo: { async record(_id, type, val) { calls.telemetry.push({ type, val }); } },
     eventRepo: { async record(ev) { calls.events.push(ev); } },
     config: {},
     logger: { warn() {}, error() {}, info() {} },
@@ -75,4 +77,16 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
   assert.equal(cmd.body, "OK");
   assert.equal(calls.completed.length, 1);
   assert.equal(calls.completed[0].id, "cmd-1");
+
+  const oper = await app.inject({
+    method: "POST",
+    url: "/iclock/cdata.aspx?SN=EUF7263000673&table=OPERLOG&OpStamp=9999",
+    headers: { "content-type": "text/plain" },
+    payload: "USER PIN=1\tName=Member One\tPri=0\tPasswd=\tCard=123\tGrp=1\n",
+  });
+  assert.equal(oper.statusCode, 200);
+  assert.equal(oper.body, "OK: 1");
+  assert.equal(calls.users.length, 1);
+  assert.equal(calls.users[0].name, "Member One");
+  assert.equal(calls.telemetry[0].val.firmware, "ZLM60-NF28VA-Ver2.0.12");
 });

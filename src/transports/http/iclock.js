@@ -16,7 +16,10 @@ function normalizeEndpoint(rawPath) {
 }
 
 export default async function iclockRoutes(app, opts) {
-  const { registry, discovery, attendance, commandService: commands, deviceRepo, eventRepo, config, logger } = opts;
+  const {
+    registry, discovery, attendance, commandService: commands, deviceRepo,
+    deviceUserRepo, telemetryRepo, eventRepo, config, logger,
+  } = opts;
 
   // Legacy ADMS firmware may POST tab-delimited text with form or binary content-types.
   app.addContentTypeParser(
@@ -69,22 +72,53 @@ export default async function iclockRoutes(app, opts) {
 
     try {
       // 3. Route by endpoint / table.
-      if (method === "POST" && route === "/iclock/cdata" && (table === "attlog" || table === "operlog")) {
-        const punches = adapter.parseAttendance({ query: req.query, body: req.body });
+      if (method === "POST" && route === "/iclock/cdata" && table === "attlog") {
+        const rawBody = String(req.body || "");
+        const punches = adapter.parseAttendance({ query: req.query, body: rawBody });
         const summary = await attendance.ingest(device, punches);
-        logger.info(
-          { deviceId: device.id, serial: device.serial_number, table, bodyBytes: String(req.body || "").length, parsed: punches.length, ...summary },
-          "cdata upload processed"
-        );
+        if (rawBody.length > 0 && punches.length === 0) {
+          logger.warn(
+            { deviceId: device.id, serial: device.serial_number, bodyBytes: rawBody.length, sampleCols: rawBody.split(/\r?\n/)[0]?.split("\t").length || 0 },
+            "attlog body contained no parseable punches"
+          );
+        } else {
+          logger.info(
+            { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, parsed: punches.length, ...summary },
+            "cdata upload processed"
+          );
+        }
         body = adapter.attendanceAck(punches.length);
         await eventRepo.record({
           deviceId: device.id, requestId, eventType: "attendance", endpoint, method, sourceIp: ip,
           protocol: adapter.protocol, processingStatus: "processed",
           metadata: { table, received: summary.received, stored: summary.stored, duplicate: summary.duplicate, unmatched: summary.unmatched, invalid: summary.invalid },
         });
+      } else if (method === "POST" && route === "/iclock/cdata" && table === "operlog") {
+        const rawBody = String(req.body || "");
+        const users = typeof adapter.parseOperlogUsers === "function"
+          ? adapter.parseOperlogUsers({ query: req.query, body: rawBody })
+          : [];
+        const savedUsers = deviceUserRepo && users.length ? await deviceUserRepo.upsertMany(device.id, users) : 0;
+        const preview = rawBody
+          .slice(0, 160)
+          .replace(/Passwd=[^\t\r\n]*/gi, "Passwd=***");
+        logger.info(
+          { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, usersParsed: users.length, usersSaved: savedUsers, preview },
+          "operlog upload processed"
+        );
+        body = adapter.attendanceAck(savedUsers);
+        await eventRepo.record({
+          deviceId: device.id, requestId, eventType: "operlog", endpoint, method, sourceIp: ip,
+          protocol: adapter.protocol, processingStatus: "processed",
+          metadata: { table, bodyBytes: rawBody.length, usersParsed: users.length, usersSaved: savedUsers },
+        });
       } else if (route === "/iclock/getrequest") {
         const { body: cmdBody } = await commands.dispatch(device);
         body = cmdBody;
+        const info = typeof adapter.parseInfo === "function" ? adapter.parseInfo(req.query?.INFO) : null;
+        if (info && telemetryRepo) {
+          await telemetryRepo.record(device.id, "device_info", info, "device");
+        }
         await eventRepo.record({
           deviceId: device.id, requestId, eventType: "getrequest", endpoint, method, sourceIp: ip,
           protocol: adapter.protocol, processingStatus: "processed",

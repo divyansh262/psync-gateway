@@ -23,6 +23,16 @@ function firmwareFromInfo(info) {
   return first || null;
 }
 
+function parseKvTokens(str) {
+  const out = {};
+  for (const part of String(str).split("\t")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    out[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  return out;
+}
+
 const VERIFY_METHODS = {
   0: "password",
   1: "fingerprint",
@@ -135,22 +145,65 @@ export class ZKTecoAdapter extends BaseAdapter {
     if (serial && isOptions && isPush2) {
       return [
         `GET OPTION FROM: ${String(serial).trim()}`,
+        "Stamp=0",
+        "OpStamp=0",
+        "PhotoStamp=0",
         "ATTLOGStamp=0",
         "OPERLOGStamp=0",
         "ATTPHOTOStamp=0",
-        "Stamp=0",
-        "OpStamp=0",
         "ErrorDelay=30",
         "Delay=10",
         "TransTimes=00:00;14:05",
         "TransInterval=1",
-        "TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFACE",
+        "TransFlag=1111111111",
         "Realtime=1",
         "Encrypt=0",
         "",
       ].join("\n");
     }
     return "OK";
+  }
+
+  parseOperlogUsers(ctx) {
+    const table = String(ctx?.query?.table || "").toLowerCase();
+    if (table !== "operlog") return [];
+    const users = [];
+    for (const rawLine of String(ctx?.body || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      const m = line.match(/^(?:DATA\s+)?USER(?:INFO)?\s+(.+)$/i);
+      if (!m) continue;
+      const kv = parseKvTokens(m[1]);
+      const pin = kv.PIN || kv.pin || "";
+      if (!pin) continue;
+      const hasPassword = Boolean(kv.Passwd || kv.passwd);
+      const rawMeta = { ...kv };
+      delete rawMeta.Passwd;
+      delete rawMeta.passwd;
+      users.push({
+        deviceUserId: pin,
+        name: kv.Name || kv.name || null,
+        privilege: kv.Pri ?? kv.pri ?? null,
+        card: kv.Card || kv.card || null,
+        groupId: kv.Grp || kv.grp || null,
+        hasPassword,
+        rawMeta,
+      });
+    }
+    return users;
+  }
+
+  parseInfo(rawInfo) {
+    if (!rawInfo || /^all$/i.test(String(rawInfo).trim())) return null;
+    const parts = String(rawInfo).split(",").map((s) => s.trim());
+    if (!parts[0]) return null;
+    const toInt = (v) => (v !== undefined && v !== "" && !Number.isNaN(Number(v)) ? Number(v) : null);
+    return {
+      firmware: parts[0],
+      userCount: toInt(parts[1]),
+      fpCount: toInt(parts[2]),
+      attlogCount: toInt(parts[3]),
+      lanIp: parts[4] || null,
+    };
   }
 
   // Command push is firmware-specific. We return the documented tab/C: shape but
@@ -163,14 +216,26 @@ export class ZKTecoAdapter extends BaseAdapter {
       .join("\r\n");
   }
 
-  serializeCommand(type, payload) {
+  serializeCommand(type, payload = {}) {
     switch (type) {
+      case "read_info":
+        return "INFO";
+      case "check":
+        return "CHECK";
+      case "pull_attendance":
+        return "DATA QUERY ATTLOG";
+      case "pull_users":
+        return "DATA QUERY USERINFO";
+      case "reboot":
+        return "REBOOT";
       case "set_time":
-        return `GETDEVICEINFO`; // placeholder, verify:"device"
+        return "INFO"; // verify:"device"
       case "sync_users":
-        return `UPDATEUSER`;
+        return payload.deviceUserId
+          ? `DATA UPDATE USERINFO PIN=${payload.deviceUserId}\tName=${payload.name || ""}\tPri=${payload.privilege ?? 0}\tPasswd=\tCard=${payload.card || ""}\tGrp=${payload.groupId || 1}`
+          : "DATA QUERY USERINFO";
       case "delete_user":
-        return `DELETEDATA:${payload.deviceUserId || ""}`;
+        return `DATA DELETE USERINFO PIN=${payload.deviceUserId || ""}`;
       case "disable_user":
         return `DISABLEUSER:${payload.deviceUserId || ""}`;
       default:

@@ -91,9 +91,36 @@ test("handshakeAck returns ADMS GET OPTION FROM block for pushver/aspx options=a
     query: { SN: "EUF7263000673", options: "all", pushver: "2.4.1" },
   });
   assert.match(ack, /^GET OPTION FROM: EUF7263000673\n/);
-  assert.match(ack, /ATTLOGStamp=0/);
+  assert.match(ack, /Stamp=0/);
+  assert.match(ack, /TransFlag=1111111111/);
   assert.match(ack, /Realtime=1/);
   assert.equal(a.handshakeAck(), "OK");
 });
+
+test("parseOperlogUsers extracts USER records without storing password", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const users = a.parseOperlogUsers({
+    query: { table: "OPERLOG" },
+    body: "USER PIN=101\tName=Divyansh\tPri=14\tPasswd=secret123\tCard=4455\tGrp=1\nOPLOG 3\t0\t2026-12-09\n",
+  });
+  assert.equal(users.length, 1);
+  assert.equal(users[0].deviceUserId, "101");
+  assert.equal(users[0].name, "Divyansh");
+  assert.equal(users[0].privilege, "14");
+  assert.equal(users[0].card, "4455");
+  assert.equal(users[0].hasPassword, true);
+  assert.equal(users[0].rawMeta.Passwd, undefined);
+});
+
+test("serializeCommand emits real ADMS opcodes", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  assert.equal(a.serializeCommand("read_info", {}), "INFO");
+  assert.equal(a.serializeCommand("pull_attendance", {}), "DATA QUERY ATTLOG");
+  assert.equal(a.serializeCommand("pull_users", {}), "DATA QUERY USERINFO");
+  assert.equal(a.serializeCommand("check", {}), "CHECK");
+});
+
 
 

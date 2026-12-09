@@ -6,19 +6,23 @@ import { apiAction, usePoll } from "@/lib/usePoll";
 import StatusBadge from "@/components/StatusBadge";
 
 const COMMAND_TYPES = [
-  ["set_time", "Sync device clock"],
+  ["pull_attendance", "Pull attendance logs from device"],
+  ["pull_users", "Pull enrolled users from device"],
+  ["check", "Trigger check-in / sync"],
   ["read_info", "Read device info"],
+  ["set_time", "Sync device clock"],
   ["sync_users", "Sync users to device"],
   ["disable_user", "Disable a user on device"],
   ["enable_user", "Enable a user on device"],
   ["delete_user", "Delete a user from device"],
+  ["reboot", "Reboot device"],
 ];
 
 const NEEDS_PIN = new Set(["disable_user", "enable_user", "delete_user"]);
 
 export default function ClientCommands({ id }) {
   const router = useRouter();
-  const [type, setType] = useState("set_time");
+  const [type, setType] = useState("pull_attendance");
   const [pin, setPin] = useState("");
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);

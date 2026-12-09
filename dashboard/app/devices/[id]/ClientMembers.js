@@ -7,7 +7,13 @@ import { apiAction, usePoll } from "@/lib/usePoll";
 export default function ClientMembers({ id, device }) {
   const router = useRouter();
   const { data, loading, reload } = usePoll(`/api/gateway/api/v1/devices/${id}/members`, 15000);
+  const { data: usersData, loading: usersLoading, reload: reloadUsers } = usePoll(
+    `/api/gateway/api/v1/devices/${id}/users`,
+    10000
+  );
   const mappings = data?.mappings || [];
+  const deviceUsers = usersData?.users || [];
+  const mappedPins = new Set(mappings.map((m) => String(m.device_user_id)));
   const needsClaim = !device?.gym_id;
 
   const [userId, setUserId] = useState("");
@@ -15,7 +21,24 @@ export default function ClientMembers({ id, device }) {
   const [memberCode, setMemberCode] = useState("");
   const [fullName, setFullName] = useState("");
   const [msg, setMsg] = useState(null);
+  const [pullMsg, setPullMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  async function pullFromDevice() {
+    setBusy(true);
+    setPullMsg(null);
+    try {
+      await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
+        body: { command_type: "pull_users", payload: {} },
+      });
+      setPullMsg({ ok: true, text: "Queued DATA QUERY USERINFO. Users will appear after the device's next ~30s poll." });
+      setTimeout(reloadUsers, 5000);
+    } catch (err) {
+      setPullMsg({ ok: false, text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function add(e) {
     e.preventDefault();
@@ -67,7 +90,85 @@ export default function ClientMembers({ id, device }) {
   }
 
   return (
-    <div className="grid-2">
+    <>
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card-head">
+          <h2 className="card-title">Enrolled on Device ({deviceUsers.length})</h2>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-sm" onClick={reloadUsers} disabled={busy}>
+              Refresh
+            </button>
+            <button className="btn btn-sm btn-primary" onClick={pullFromDevice} disabled={busy}>
+              Pull Users from Device
+            </button>
+          </div>
+        </div>
+        <div className="card-body tight">
+          {pullMsg && (
+            <div className={`alert ${pullMsg.ok ? "alert-ok" : "alert-error"}`} style={{ margin: 12 }}>
+              {pullMsg.text}
+            </div>
+          )}
+          {usersLoading && !usersData ? (
+            <div className="loading">
+              <span className="spinner" /> Loading…
+            </div>
+          ) : deviceUsers.length === 0 ? (
+            <div className="empty">
+              No device users reported yet. Click &ldquo;Pull Users from Device&rdquo; or enroll/update a user on the machine.
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>PIN</th>
+                    <th>Name</th>
+                    <th>Card</th>
+                    <th>Privilege</th>
+                    <th>Status</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {deviceUsers.map((u) => {
+                    const isLinked = mappedPins.has(String(u.device_user_id));
+                    return (
+                      <tr key={u.id}>
+                        <td className="mono">{u.device_user_id}</td>
+                        <td>{u.name || "—"}</td>
+                        <td className="mono dim">{u.card || "—"}</td>
+                        <td className="mono dim">{u.privilege ?? "—"}</td>
+                        <td>
+                          <span className={`badge ${isLinked ? "tone-ok" : "tone-info"}`}>
+                            {isLinked ? "Linked" : "Unlinked"}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          {!isLinked && !needsClaim && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                setUserId(u.device_user_id);
+                                if (u.name) setFullName(u.name);
+                              }}
+                            >
+                              Select PIN
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="grid-2">
       <div className="card">
         <div className="card-head">
           <h2 className="card-title">Link Member</h2>
@@ -188,6 +289,7 @@ export default function ClientMembers({ id, device }) {
           )}
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 }

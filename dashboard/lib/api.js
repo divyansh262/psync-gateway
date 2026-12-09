@@ -61,6 +61,7 @@ export const api = {
     request(`/api/v1/devices/${id}/attendance${qs(params)}`),
   commands: (id) => request(`/api/v1/devices/${id}/commands`),
   mappings: (id) => request(`/api/v1/devices/${id}/members`),
+  deviceUsers: (id) => request(`/api/v1/devices/${id}/users`),
 
   // Attendance queues
   unmatched: (params = {}) => request(`/api/v1/attendance/unmatched${qs(params)}`),

@@ -19,7 +19,18 @@ const configSchema = z.object({
 });
 
 const commandSchema = z.object({
-  command_type: z.enum(["set_time", "read_info", "sync_users", "delete_user", "disable_user", "enable_user"]),
+  command_type: z.enum([
+    "set_time",
+    "read_info",
+    "check",
+    "pull_attendance",
+    "pull_users",
+    "reboot",
+    "sync_users",
+    "delete_user",
+    "disable_user",
+    "enable_user",
+  ]),
   payload: z.record(z.any()).default({}),
 });
 
@@ -33,7 +44,7 @@ const mappingSchema = z.object({
 export default async function apiRoutes(app, opts) {
   const {
     config, health, deviceRegistry, discovery, attendanceRepo, telemetryRepo,
-    heartbeatRepo, eventRepo, commandService, alertService, mappingRepo, deviceRepo, gymos, healthService,
+    heartbeatRepo, eventRepo, commandService, alertService, mappingRepo, deviceUserRepo, deviceRepo, gymos, healthService,
   } = opts;
 
   // Health endpoints are registered on the management instance (public) in
@@ -121,6 +132,12 @@ export default async function apiRoutes(app, opts) {
   app.get("/api/v1/attendance/failed", async (req) => {
     const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
     return { attendance: await attendanceRepo.listFailed({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+  });
+
+  // ---- Enrolled users reported by device ----
+  app.get("/api/v1/devices/:id/users", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return { users: deviceUserRepo ? await deviceUserRepo.listByDevice(id) : [] };
   });
 
   // ---- Member mapping (device_user_id <-> GymOS member) ----

@@ -11,6 +11,7 @@ import { createAttendanceRepo } from "../repositories/attendanceRepo.js";
 import { createTelemetryRepo, createHeartbeatRepo, createEventRepo } from "../repositories/telemetryRepo.js";
 import { createCommandRepo } from "../repositories/commandRepo.js";
 import { createMemberMappingRepo, createAlertRepo } from "../repositories/mappingRepo.js";
+import { createDeviceUserRepo } from "../repositories/deviceUserRepo.js";
 import { createOutboxRepo } from "../repositories/outboxRepo.js";
 import { createDeviceDiscoveryService } from "../services/device-discovery/deviceDiscoveryService.js";
 import { createDeviceRegistryService } from "../services/device-registry/deviceRegistryService.js";
@@ -51,6 +52,7 @@ export async function buildApp(overrides = {}) {
   const eventRepo = createEventRepo(pool);
   const commandRepo = createCommandRepo(pool);
   const mappingRepo = createMemberMappingRepo(pool);
+  const deviceUserRepo = createDeviceUserRepo(pool);
   const alertRepo = createAlertRepo(pool);
   const outboxRepo = createOutboxRepo(pool);
 
@@ -68,7 +70,7 @@ export async function buildApp(overrides = {}) {
     config, logger, registry, discovery, deviceRegistry, attendance, heartbeat,
     healthService, alertService, commandService, outbox, rabbitQueue, gymos, pool, startedAt,
     deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, eventRepo, commandRepo,
-    mappingRepo, alertRepo, outboxRepo,
+    mappingRepo, deviceUserRepo, alertRepo, outboxRepo,
   };
 
   // ---- Device listener (legacy HTTP, isolated) ----
