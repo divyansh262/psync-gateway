@@ -127,7 +127,29 @@ export class ZKTecoAdapter extends BaseAdapter {
     return `OK: ${count}`;
   }
 
-  handshakeAck() {
+  handshakeAck(ctx) {
+    const q = ctx?.query || {};
+    const serial = q.SN || q.sn || ctx?.serial;
+    const isOptions = String(q.options || "").toLowerCase() === "all";
+    const isPush2 = Boolean(q.pushver) || /\.aspx$/i.test(String(ctx?.endpoint || ""));
+    if (serial && isOptions && isPush2) {
+      return [
+        `GET OPTION FROM: ${String(serial).trim()}`,
+        "ATTLOGStamp=0",
+        "OPERLOGStamp=0",
+        "ATTPHOTOStamp=0",
+        "Stamp=0",
+        "OpStamp=0",
+        "ErrorDelay=30",
+        "Delay=10",
+        "TransTimes=00:00;14:05",
+        "TransInterval=1",
+        "TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFACE",
+        "Realtime=1",
+        "Encrypt=0",
+        "",
+      ].join("\n");
+    }
     return "OK";
   }
 

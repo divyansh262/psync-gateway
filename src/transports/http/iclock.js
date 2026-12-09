@@ -72,6 +72,10 @@ export default async function iclockRoutes(app, opts) {
       if (method === "POST" && route === "/iclock/cdata" && (table === "attlog" || table === "operlog")) {
         const punches = adapter.parseAttendance({ query: req.query, body: req.body });
         const summary = await attendance.ingest(device, punches);
+        logger.info(
+          { deviceId: device.id, serial: device.serial_number, table, bodyBytes: String(req.body || "").length, parsed: punches.length, ...summary },
+          "cdata upload processed"
+        );
         body = adapter.attendanceAck(punches.length);
         await eventRepo.record({
           deviceId: device.id, requestId, eventType: "attendance", endpoint, method, sourceIp: ip,
@@ -99,7 +103,7 @@ export default async function iclockRoutes(app, opts) {
         });
       } else {
         // Registration / registry / other -> handshake ack.
-        body = adapter.handshakeAck();
+        body = adapter.handshakeAck({ query: req.query, endpoint, method, serial: hs.serial });
       }
     } catch (err) {
       status = "error";

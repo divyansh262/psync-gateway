@@ -83,3 +83,17 @@ test("parseCommandResult handles key=value devicecmd lines", () => {
   assert.deepEqual(res, [{ id: "cmd-1", result: "0", cmd: "INFO" }]);
 });
 
+test("handshakeAck returns ADMS GET OPTION FROM block for pushver/aspx options=all", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const ack = a.handshakeAck({
+    endpoint: "/iclock/cdata.aspx",
+    query: { SN: "EUF7263000673", options: "all", pushver: "2.4.1" },
+  });
+  assert.match(ack, /^GET OPTION FROM: EUF7263000673\n/);
+  assert.match(ack, /ATTLOGStamp=0/);
+  assert.match(ack, /Realtime=1/);
+  assert.equal(a.handshakeAck(), "OK");
+});
+
+

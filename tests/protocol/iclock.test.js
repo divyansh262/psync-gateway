@@ -35,8 +35,16 @@ function makeHarness() {
   return { app, calls };
 }
 
-test("iclock routes .aspx attendance, getrequest, and devicecmd", async () => {
+test("iclock routes .aspx handshake options, attendance, getrequest, and devicecmd", async () => {
   const { app, calls } = makeHarness();
+
+  const hs = await app.inject({
+    method: "GET",
+    url: "/iclock/cdata.aspx?SN=EUF7263000673&options=all&language=69&pushver=2.4.1&DeviceType=att",
+  });
+  assert.equal(hs.statusCode, 200);
+  assert.match(hs.body, /^GET OPTION FROM: EUF7263000673\n/);
+  assert.match(hs.body, /Realtime=1/);
 
   const att = await app.inject({
     method: "POST",
