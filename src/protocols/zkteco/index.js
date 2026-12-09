@@ -23,6 +23,14 @@ function firmwareFromInfo(info) {
   return first || null;
 }
 
+function normalizeCommandId(raw) {
+  const s = String(raw || "").trim();
+  if (/^[0-9a-f]{32}$/i.test(s)) {
+    return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`.toLowerCase();
+  }
+  return s;
+}
+
 function parseKvTokens(str) {
   const out = {};
   for (const part of String(str).split("\t")) {
@@ -210,9 +218,9 @@ export class ZKTecoAdapter extends BaseAdapter {
   // flag it for real-device verification.
   buildCommandResponse(_device, commands) {
     if (!commands || !commands.length) return "OK";
-    // verify:"device" - exact framing differs per firmware.
+    // Strip hyphens so 32-char UUID fits inside 35-char ADMS firmware CmdID buffers.
     return commands
-      .map((c) => `C:${c.id}:${this.serializeCommand(c.command_type, c.command_payload)}`)
+      .map((c) => `C:${String(c.id).replace(/-/g, "")}:${this.serializeCommand(c.command_type, c.command_payload)}`)
       .join("\r\n");
   }
 
@@ -249,19 +257,19 @@ export class ZKTecoAdapter extends BaseAdapter {
     const body = String(ctx.body || "");
     const q = ctx.query || {};
     if (q.id) {
-      out.push({ id: q.id, result: q.result || "", cmd: q.cmd || "" });
+      out.push({ id: normalizeCommandId(q.id), result: q.result || "", cmd: q.cmd || "" });
       return out;
     }
     for (const line of body.split(/\r?\n/)) {
       if (!line.trim()) continue;
       if (!line.includes("\t") && line.includes("=")) {
         const kv = Object.fromEntries(new URLSearchParams(line.trim()));
-        const id = (kv.ID || kv.id || "").trim();
+        const id = normalizeCommandId(kv.ID || kv.id || "");
         if (id) out.push({ id, result: (kv.Return ?? kv.result ?? "").trim(), cmd: (kv.CMD || kv.cmd || "").trim() });
         continue;
       }
       const cols = line.split("\t");
-      if (cols.length >= 2) out.push({ id: cols[0].trim(), result: cols[1].trim(), cmd: "" });
+      if (cols.length >= 2) out.push({ id: normalizeCommandId(cols[0]), result: cols[1].trim(), cmd: "" });
     }
     return out;
   }

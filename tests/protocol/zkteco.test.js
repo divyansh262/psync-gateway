@@ -122,5 +122,16 @@ test("serializeCommand emits real ADMS opcodes", () => {
   assert.equal(a.serializeCommand("check", {}), "CHECK");
 });
 
+test("buildCommandResponse strips hyphens and parseCommandResult restores UUID", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const id = "fe3663cc-7803-43c7-a2ad-4e3b8d9554c5";
+  const framed = a.buildCommandResponse(null, [{ id, command_type: "check", command_payload: {} }]);
+  assert.equal(framed, "C:fe3663cc780343c7a2ad4e3b8d9554c5:CHECK");
+  const parsed = a.parseCommandResult({ query: {}, body: "ID=fe3663cc780343c7a2ad4e3b8d9554c5&Return=0&CMD=CHECK" });
+  assert.deepEqual(parsed, [{ id, result: "0", cmd: "CHECK" }]);
+});
+
+
 
 

@@ -125,9 +125,14 @@ export default async function iclockRoutes(app, opts) {
           metadata: { info: req.query?.INFO || null },
         });
       } else if (route === "/iclock/devicecmd") {
-        const results = adapter.parseCommandResult({ query: req.query, body: req.body });
+        const rawBody = String(req.body || "");
+        const results = adapter.parseCommandResult({ query: req.query, body: rawBody });
+        logger.info(
+          { deviceId: device.id, serial: device.serial_number, results, rawBody: rawBody.slice(0, 300) },
+          "devicecmd callback received"
+        );
         for (const r of results) {
-          if (r.result === "OK" || r.result === "1") await commands.complete(r.id, r);
+          if (r.result === "OK" || r.result === "1" || r.result === "0") await commands.complete(r.id, r);
           else await commands.acknowledge(r.id, r);
         }
         body = "OK";
