@@ -1,15 +1,14 @@
 // ZKTeco / eSSL ADMS "PUSH" protocol adapter.
 //
-// Implemented from the widely-documented ADMS PUSH behaviours:
-//   * Registration : GET  /iclock/cdata?SN=..&options=all&push=1   -> "OK"
-//   * Attendance   : POST /iclock/cdata?SN=..&table=attlog         -> "OK: n"
-//   * Oper log     : POST /iclock/cdata?SN=..&table=operlog        -> "OK: n"
-//   * Poll         : GET  /iclock/getrequest?SN=..&INFO=..         -> "OK" | cmds
-//   * Cmd results  : POST /iclock/devicecmd (form/tab)             -> "OK"
-//
-// The attlog line format is:  pin \t time(YYYYMMDDHHmmss) \t status \t verify [ \t workcode ]
-// Command push byte-format (C: / devicecmd) is marked verify:"device" and must be
-// confirmed against real firmware before production use.
+// Supports ADMS PUSH-1.0 through PUSH-2.4.x / 3.x:
+//   * Registration / Handshake : GET  /iclock/cdata[.aspx]?SN=..&options=all
+//   * Registry                 : POST /iclock/registry[.aspx]?SN=..
+//   * Push options             : POST /iclock/push[.aspx]?SN=..
+//   * Attendance               : POST /iclock/cdata[.aspx]?SN=..&table=attlog|rtlog
+//   * Oper/User/Bio/Options    : POST /iclock/cdata[.aspx]?SN=..&table=operlog|user|biodata|userpic|attphoto|options|tabledata
+//   * Query responses          : POST /iclock/querydata[.aspx]?SN=..
+//   * Command poll             : GET  /iclock/getrequest[.aspx]?SN=..&INFO=..
+//   * Command results          : POST /iclock/devicecmd[.aspx]?SN=..
 import { BaseAdapter } from "../base/index.js";
 import { deviceLocalToUtc, parsePackedTime } from "../../utils/time.js";
 
@@ -41,6 +40,60 @@ function parseKvTokens(str) {
   return out;
 }
 
+function pickCi(obj, keys) {
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== "") return obj[k];
+  }
+  const lowerMap = new Map(Object.entries(obj).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const k of keys) {
+    const v = lowerMap.get(k.toLowerCase());
+    if (v !== undefined && v !== "") return v;
+  }
+  return "";
+}
+
+function isPrintableText(str) {
+  if (!str) return false;
+  // Reject control characters (except space/tab) and replacement chars.
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code === 0xfffd || (code < 0x20 && code !== 0x09) || code === 0x7f) return false;
+  }
+  return /[\p{L}\p{N}]/u.test(str);
+}
+
+/**
+ * Some ZKTeco firmwares send plain names, while others send UTF-8/UTF-16LE base64
+ * or encrypted base64 blobs. Only decode base64 when it unambiguously yields
+ * clean printable text; otherwise keep original and preserve rawName.
+ */
+export function decodeDeviceName(raw) {
+  if (raw === undefined || raw === null) return { name: null, rawName: null };
+  const s = String(raw).trim();
+  if (!s) return { name: null, rawName: null };
+  if (/^[A-Za-z0-9+/]+={1,2}$/.test(s) && s.length % 4 === 0 && s.length >= 8) {
+    try {
+      const buf = Buffer.from(s, "base64");
+      if (buf.length > 0 && buf.toString("base64") === s) {
+        const utf8 = buf.toString("utf8").replace(/\0+$/, "");
+        if (isPrintableText(utf8) && Buffer.from(utf8, "utf8").equals(buf)) {
+          return { name: utf8, rawName: s };
+        }
+        // Only decode UTF-16LE when it is clearly ASCII-padded (every high byte 0x00).
+        if (buf.length >= 4 && buf.length % 2 === 0 && [...buf].every((b, idx) => idx % 2 === 0 || b === 0)) {
+          const utf16 = buf.toString("utf16le").replace(/\0+$/, "");
+          if (isPrintableText(utf16)) {
+            return { name: utf16, rawName: s };
+          }
+        }
+      }
+    } catch {
+      /* keep raw */
+    }
+  }
+  return { name: s, rawName: s };
+}
+
 const VERIFY_METHODS = {
   0: "password",
   1: "fingerprint",
@@ -48,24 +101,100 @@ const VERIFY_METHODS = {
   3: "palm",
   4: "fingerprint_password",
   5: "card_password",
+  6: "card_fingerprint",
+  7: "card_fingerprint_password",
+  8: "fingerprint_palm",
+  9: "other",
+  10: "password_palm",
+  11: "face",
   15: "face",
   16: "face_card",
   17: "face_password",
+  18: "face_fingerprint",
   20: "face",
   21: "face",
   22: "face",
   23: "face",
+  24: "face",
+  25: "palm",
 };
+
+const PUNCH_STATES = {
+  0: "check_in",
+  1: "check_out",
+  2: "break_out",
+  3: "break_in",
+  4: "overtime_in",
+  5: "overtime_out",
+  255: "unknown",
+};
+
+const OPLOG_NAMES = {
+  0: "power_on",
+  1: "power_off",
+  2: "verify_fail",
+  3: "alarm",
+  4: "enter_menu",
+  5: "change_settings",
+  6: "enroll_fingerprint",
+  7: "enroll_password",
+  8: "enroll_card",
+  9: "delete_user",
+  10: "delete_fingerprint",
+  11: "delete_password",
+  12: "delete_card",
+  13: "clear_data",
+  14: "create_mf_card",
+  15: "enroll_mf_card",
+  16: "register_mf_card",
+  17: "delete_mf_card",
+  18: "clear_admin",
+  19: "restore_factory",
+  20: "enroll_user",
+  21: "modify_user",
+  22: "delete_attlog",
+  24: "enroll_face",
+  25: "delete_face",
+  26: "enroll_palm",
+  27: "delete_palm",
+  30: "enroll_user_pic",
+  32: "door_open",
+};
+
+const BIODATA_TYPE_MAP = {
+  1: "fingerprint",
+  2: "face",
+  3: "palm",
+  4: "iris",
+  8: "palm",
+  9: "face",
+};
+
+function sanitizeQuery(q) {
+  const out = {};
+  for (const [k, v] of Object.entries(q || {})) {
+    if (/pass|secret|token/i.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
 
 export class ZKTecoAdapter extends BaseAdapter {
   constructor() {
     super({
       manufacturer: "ZKTeco",
-      models: ["MB20", "MB460", "iFace", "SpeedFace", "eSSL (compatible)"],
+      models: ["MB20", "MB460", "iFace", "SpeedFace", "ZLM60", "eSSL (compatible)"],
       firmware: [],
       protocol: "ADMS",
       protocolVersion: "PUSH-1.0",
-      endpoints: ["/iclock/cdata", "/iclock/getrequest", "/iclock/devicecmd", "/iclock/registry"],
+      endpoints: [
+        "/iclock/cdata",
+        "/iclock/getrequest",
+        "/iclock/devicecmd",
+        "/iclock/registry",
+        "/iclock/push",
+        "/iclock/querydata",
+      ],
       capabilities: {
         setTime: true, // verify:"device"
         readInfo: true,
@@ -87,7 +216,6 @@ export class ZKTecoAdapter extends BaseAdapter {
     const q = ctx.query || {};
     const serial = q.SN || q.sn || null;
     if (!serial) return null;
-    // options=all&push=1 ; some firmware sends top-level &ver=..&mfr=..&model=..
     const opts = String(q.options || "");
     const verMatch = opts.match(/ver=([^&]+)/i) || (q.ver ? [null, q.ver] : null);
     const mfrMatch = opts.match(/mfr=([^&]+)/i) || (q.mfr ? [null, q.mfr] : null);
@@ -95,47 +223,91 @@ export class ZKTecoAdapter extends BaseAdapter {
     return {
       serial: String(serial).trim(),
       manufacturer: mfrMatch ? mfrMatch[1] : "ZKTeco",
-      model: q.model || null,
-      firmware: verMatch ? verMatch[1] : q.ver || infoFirmware || null,
+      model: q.model || q.Model || q.DeviceType || null,
+      firmware: verMatch ? verMatch[1] : q.ver || q.FirmVer || infoFirmware || null,
       protocol: "ADMS",
       protocolVersion: q.pushver ? `PUSH-${String(q.pushver).trim()}` : "PUSH-1.0",
-      deviceName: q.name || null,
-      raw: { query: q },
+      deviceName: q.name || q.DeviceName || q["~DeviceName"] || null,
+      raw: { query: sanitizeQuery(q) },
     };
   }
 
   parseAttendance(ctx) {
     const q = ctx.query || {};
-    const table = String(q.table || "").toLowerCase();
+    const table = String(q.table || q.tablename || q.type || "").toLowerCase();
+    const endpoint = String(ctx.endpoint || "").toLowerCase();
+    const isQueryData = endpoint.includes("querydata");
     const body = ctx.body || "";
     const punches = [];
-    if (table !== "attlog" && table !== "operlog") {
-      // Unknown table: capture nothing sensitive, return empty.
+    const allowedTables = new Set(["attlog", "rtlog", "operlog", "tabledata"]);
+    if (!isQueryData && !allowedTables.has(table)) {
       return punches;
     }
+
     const lines = String(body).split(/\r?\n/);
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      const cols = line.split("\t");
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      // Skip non-attendance records when shared tables (operlog/tabledata/querydata) carry mixed records.
+      if (/^(?:(?:DATA\s+)?(?:USER(?:INFO)?|FP|FACE|BIODATA|TEMPLATEV\d+|USERPIC|BIOPHOTO|ATTPHOTO)|OPLOG\s)/i.test(line)) {
+        continue;
+      }
+
+      // Key-value attendance format (rtlog / tabledata / querydata):
+      // e.g. Pin=101\tVerifyTime=2026-12-10 10:00:00\tStatus=0\tVerify=1\tWorkCode=0
+      if (line.includes("=") && /\b(?:pin|verifytime|time|inoutstatus)\s*=/i.test(line)) {
+        const kv = parseKvTokens(line);
+        const deviceUserId = pickCi(kv, ["PIN", "Pin", "pin", "UserID"]);
+        const timeRaw = pickCi(kv, ["VerifyTime", "Time", "time", "AttTime", "CheckTime"]);
+        const status = pickCi(kv, ["Status", "InOutStatus", "inoutstatus", "State"]);
+        const verify = pickCi(kv, ["Verify", "VerifyType", "verifytype", "Verified"]);
+        const workcode = pickCi(kv, ["WorkCode", "workcode"]);
+        const packed = parseDeviceTimestamp(timeRaw);
+        if (!deviceUserId || !packed) continue;
+        punches.push({
+          deviceUserId,
+          timeRaw,
+          punchedAtLocal: packed,
+          verifyMethod: VERIFY_METHODS[verify] || (verify !== "" ? `code_${verify}` : "unknown"),
+          verifyCode: verify,
+          status,
+          punchState: PUNCH_STATES[status] || (status !== "" ? `state_${status}` : null),
+          workcode,
+          sourceTable: table || "querydata",
+          rawMeta: kv,
+        });
+        continue;
+      }
+
+      // Standard positional tab-separated ATTLOG format:
+      // PIN \t Time \t Status \t Verify [\t WorkCode [\t Reserved1 [\t Reserved2 ...]]]
+      const cols = rawLine.split("\t");
       if (cols.length < 2) continue;
       const deviceUserId = (cols[0] || "").trim();
       const timeRaw = (cols[1] || "").trim();
       const status = cols[2] ? cols[2].trim() : "";
       const verify = cols[3] ? cols[3].trim() : "";
       const workcode = cols[4] ? cols[4].trim() : "";
+      const reserved1 = cols[5] ? cols[5].trim() : "";
+      const reserved2 = cols[6] ? cols[6].trim() : "";
       const packed = parseDeviceTimestamp(timeRaw);
       if (!deviceUserId || !packed) continue;
+      const rawMeta = {};
+      if (reserved1 !== "") rawMeta.reserved1 = reserved1;
+      if (reserved2 !== "") rawMeta.reserved2 = reserved2;
+      if (cols.length > 7) rawMeta.extra = cols.slice(7).map((c) => c.trim());
+
       punches.push({
         deviceUserId,
         timeRaw,
-        // Packed time is device-local wall clock; conversion happens in the
-        // attendance service using the device timezone.
         punchedAtLocal: packed,
         verifyMethod: VERIFY_METHODS[verify] || (verify !== "" ? `code_${verify}` : "unknown"),
         verifyCode: verify,
         status,
+        punchState: PUNCH_STATES[status] || (status !== "" ? `state_${status}` : null),
         workcode,
-        sourceTable: table,
+        sourceTable: table || "querydata",
+        rawMeta,
       });
     }
     return punches;
@@ -151,11 +323,27 @@ export class ZKTecoAdapter extends BaseAdapter {
     const isOptions = String(q.options || "").toLowerCase() === "all";
     const isPush2 = Boolean(q.pushver) || /\.aspx$/i.test(String(ctx?.endpoint || ""));
     if (serial && isOptions && isPush2) {
+      const isPush24 = /^2\.[4-9]|^[3-9]\./.test(String(q.pushver || ""));
+      if (isPush24) {
+        return [
+          `GET OPTION FROM: ${String(serial).trim()}`,
+          "ATTLOGStamp=0",
+          "OPERLOGStamp=0",
+          "ATTPHOTOStamp=0",
+          "ErrorDelay=30",
+          "Delay=10",
+          "TransTimes=00:00;14:05",
+          "TransInterval=1",
+          "TransFlag=1111111111",
+          "Realtime=1",
+          "Encrypt=0",
+          "ServerVer=3.0.1",
+          "PushProtVer=2.4.1",
+          "",
+        ].join("\n");
+      }
       return [
         `GET OPTION FROM: ${String(serial).trim()}`,
-        "ATTLOGStamp=0",
-        "OPERLOGStamp=0",
-        "ATTPHOTOStamp=0",
         "Stamp=0",
         "OpStamp=0",
         "PhotoStamp=0",
@@ -163,43 +351,205 @@ export class ZKTecoAdapter extends BaseAdapter {
         "Delay=10",
         "TransTimes=00:00;14:05",
         "TransInterval=1",
-        "TransFlag=111111111111",
+        "TransFlag=1111111111",
         "Realtime=1",
         "Encrypt=0",
-        "ServerVer=3.0.1",
-        "PushProtVer=2.4.1",
         "",
       ].join("\n");
     }
     return "OK";
   }
 
-  parseOperlogUsers(ctx) {
-    const table = String(ctx?.query?.table || "").toLowerCase();
-    if (table !== "operlog") return [];
+  parseOperlogData(ctx) {
+    const q = ctx?.query || {};
+    const table = String(q.table || q.tablename || q.type || "").toLowerCase();
+    const endpoint = String(ctx?.endpoint || "").toLowerCase();
+    const isQueryData = endpoint.includes("querydata");
+
     const users = [];
-    for (const rawLine of String(ctx?.body || "").split(/\r?\n/)) {
-      const line = rawLine.trim();
-      const m = line.match(/^(?:DATA\s+)?USER(?:INFO)?\s+(.+)$/i);
-      if (!m) continue;
-      const kv = parseKvTokens(m[1]);
-      const pin = kv.PIN || kv.pin || "";
-      if (!pin) continue;
-      const hasPassword = Boolean(kv.Passwd || kv.passwd);
-      const rawMeta = { ...kv };
-      delete rawMeta.Passwd;
-      delete rawMeta.passwd;
-      users.push({
-        deviceUserId: pin,
-        name: kv.Name || kv.name || null,
-        privilege: kv.Pri ?? kv.pri ?? null,
-        card: kv.Card || kv.card || null,
-        groupId: kv.Grp || kv.grp || null,
-        hasPassword,
-        rawMeta,
-      });
+    const biometrics = [];
+    const operationLogs = [];
+    const attPhotos = [];
+    const deviceOptions = {};
+
+    const body = String(ctx?.body || "");
+    if (!body.trim()) return { users, biometrics, operationLogs, attPhotos, deviceOptions };
+
+    // Dedicated options payload (table=options).
+    if (table === "options") {
+      for (const rawLine of body.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        for (const part of line.split(/[\t,]/)) {
+          const eq = part.indexOf("=");
+          if (eq <= 0) continue;
+          const k = part.slice(0, eq).trim();
+          const v = part.slice(eq + 1).trim();
+          if (k && !/pass|secret/i.test(k)) deviceOptions[k] = v;
+        }
+      }
+      return { users, biometrics, operationLogs, attPhotos, deviceOptions };
     }
-    return users;
+
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+
+      // 1. USER / USERINFO lines (or table=user / tabledata with Pin= & Name=).
+      const userMatch = line.match(/^(?:DATA\s+)?USER(?:INFO)?\s+(.+)$/i);
+      const isPlainUserTable = (table === "user" || table === "userinfo" || (isQueryData && /pin=/i.test(line) && /name=/i.test(line) && !/tmp=/i.test(line)));
+      if (userMatch || isPlainUserTable) {
+        const kv = parseKvTokens(userMatch ? userMatch[1] : line);
+        const pin = pickCi(kv, ["PIN", "Pin", "pin"]);
+        if (!pin) continue;
+        const hasPassword = Boolean(pickCi(kv, ["Passwd", "passwd", "Password"]));
+        const rawMeta = { ...kv };
+        delete rawMeta.Passwd;
+        delete rawMeta.passwd;
+        delete rawMeta.Password;
+        const rawNameVal = pickCi(kv, ["Name", "name"]);
+        const { name, rawName } = decodeDeviceName(rawNameVal);
+        users.push({
+          deviceUserId: pin,
+          name,
+          rawName,
+          privilege: pickCi(kv, ["Pri", "pri", "Privilege"]) || null,
+          card: pickCi(kv, ["Card", "card", "MainCard", "ViceCard"]) || null,
+          groupId: pickCi(kv, ["Grp", "grp", "Group"]) || null,
+          verifyType: pickCi(kv, ["Verify", "VerifyType", "verify"]) || null,
+          hasPassword,
+          rawMeta,
+        });
+        continue;
+      }
+
+      // 2. FP / FACE / BIODATA / TEMPLATEV10 lines.
+      const bioMatch = line.match(/^(?:DATA\s+)?(FP|FACE|BIODATA|TEMPLATEV\d+)\s+(.+)$/i);
+      const isPlainBioTable = (table === "biodata" || table === "templatev10") && /tmp=/i.test(line);
+      if (bioMatch || isPlainBioTable) {
+        const tag = bioMatch ? bioMatch[1].toUpperCase() : "BIODATA";
+        const kv = parseKvTokens(bioMatch ? bioMatch[2] : line);
+        const pin = pickCi(kv, ["PIN", "Pin", "pin"]);
+        if (!pin) continue;
+        let biometricType = "other";
+        if (tag === "FP" || tag.startsWith("TEMPLATEV")) biometricType = "fingerprint";
+        else if (tag === "FACE") biometricType = "face";
+        else {
+          const tNum = Number(pickCi(kv, ["Type", "type"]));
+          biometricType = BIODATA_TYPE_MAP[tNum] || "other";
+        }
+        const bioIndex = pickCi(kv, ["FID", "Index", "No", "fid", "index", "no"]) || "0";
+        const bioNo = pickCi(kv, ["No", "no"]) || null;
+        const sizeRaw = pickCi(kv, ["Size", "size"]);
+        const tmp = pickCi(kv, ["TMP", "Tmp", "tmp"]) || null;
+        const validRaw = pickCi(kv, ["Valid", "valid"]);
+        const duressRaw = pickCi(kv, ["Duress", "duress"]);
+        const rawMeta = { ...kv };
+        delete rawMeta.TMP;
+        delete rawMeta.Tmp;
+        delete rawMeta.tmp;
+        biometrics.push({
+          deviceUserId: pin,
+          biometricType,
+          bioIndex: String(bioIndex),
+          bioNo: bioNo ? String(bioNo) : null,
+          valid: validRaw === "" ? true : validRaw !== "0",
+          duress: duressRaw === "1",
+          majorVer: pickCi(kv, ["MajorVer", "majorver"]) || null,
+          minorVer: pickCi(kv, ["MinorVer", "minorver"]) || null,
+          format: pickCi(kv, ["Format", "format"]) || null,
+          sizeBytes: sizeRaw && !Number.isNaN(Number(sizeRaw)) ? Number(sizeRaw) : (tmp ? tmp.length : null),
+          templateData: tmp,
+          rawMeta,
+        });
+        continue;
+      }
+
+      // 3. USERPIC / BIOPHOTO lines.
+      const picMatch = line.match(/^(?:DATA\s+)?(USERPIC|BIOPHOTO)\s+(.+)$/i);
+      if (picMatch || ((table === "userpic" || table === "biophoto") && /pin=/i.test(line))) {
+        const kv = parseKvTokens(picMatch ? picMatch[2] : line);
+        const pin = pickCi(kv, ["PIN", "Pin", "pin"]);
+        if (!pin) continue;
+        const content = pickCi(kv, ["Content", "Photo", "PhotoData", "Tmp", "TMP"]) || null;
+        const sizeRaw = pickCi(kv, ["Size", "size"]);
+        const rawMeta = { ...kv };
+        delete rawMeta.Content;
+        delete rawMeta.Photo;
+        delete rawMeta.PhotoData;
+        biometrics.push({
+          deviceUserId: pin,
+          biometricType: "photo",
+          bioIndex: pickCi(kv, ["Type", "Index", "No"]) || "0",
+          bioNo: null,
+          valid: true,
+          duress: false,
+          majorVer: null,
+          minorVer: null,
+          format: pickCi(kv, ["Format", "FileName"]) || null,
+          sizeBytes: sizeRaw && !Number.isNaN(Number(sizeRaw)) ? Number(sizeRaw) : (content ? content.length : null),
+          templateData: content,
+          rawMeta,
+        });
+        continue;
+      }
+
+      // 4. OPLOG lines: OPLOG <OpType>\t<OpWho>\t<OpTime>\t<Value1>\t<Value2>\t<Value3>\t<Reserved>
+      const opMatch = line.match(/^OPLOG\s+(.+)$/i);
+      if (opMatch) {
+        const cols = opMatch[1].split("\t");
+        const opType = (cols[0] || "").trim();
+        const opWho = (cols[1] || "0").trim() || "0";
+        const timeRaw = (cols[2] || "").trim();
+        const value1 = (cols[3] || "0").trim() || "0";
+        const value2 = (cols[4] || "0").trim() || "0";
+        const value3 = (cols[5] || "0").trim() || "0";
+        const reserved = (cols[6] || "").trim();
+        if (!opType) continue;
+        operationLogs.push({
+          opType,
+          opName: OPLOG_NAMES[Number(opType)] || `op_${opType}`,
+          opWho,
+          timeRaw,
+          occurredAtLocal: timeRaw ? parseDeviceTimestamp(timeRaw) : null,
+          value1,
+          value2,
+          value3,
+          rawMeta: reserved ? { reserved } : {},
+        });
+        continue;
+      }
+
+      // 5. ATTPHOTO lines (attendance snapshots).
+      const attPhotoMatch = line.match(/^(?:DATA\s+)?ATTPHOTO\s+(.+)$/i);
+      if (attPhotoMatch || table === "attphoto") {
+        const kv = parseKvTokens(attPhotoMatch ? attPhotoMatch[1] : line);
+        const fileName = pickCi(kv, ["FileName", "PIN", "Pin"]) || null;
+        const content = pickCi(kv, ["Photo", "Content", "PhotoData"]) || null;
+        const sizeRaw = pickCi(kv, ["Size", "size"]);
+        if (fileName || content) {
+          const pinFromFile = fileName && /^(\d+)-/.test(fileName) ? fileName.split("-")[0] : null;
+          const rawMeta = { ...kv };
+          delete rawMeta.Photo;
+          delete rawMeta.Content;
+          delete rawMeta.PhotoData;
+          attPhotos.push({
+            deviceUserId: pickCi(kv, ["PIN", "Pin"]) || pinFromFile || null,
+            fileName,
+            sizeBytes: sizeRaw && !Number.isNaN(Number(sizeRaw)) ? Number(sizeRaw) : (content ? content.length : null),
+            photoData: content,
+            timeRaw: pickCi(kv, ["Time", "VerifyTime"]) || null,
+            rawMeta,
+          });
+        }
+      }
+    }
+
+    return { users, biometrics, operationLogs, attPhotos, deviceOptions };
+  }
+
+  parseOperlogUsers(ctx) {
+    return this.parseOperlogData(ctx).users;
   }
 
   parseInfo(rawInfo) {
@@ -207,17 +557,22 @@ export class ZKTecoAdapter extends BaseAdapter {
     const parts = String(rawInfo).split(",").map((s) => s.trim());
     if (!parts[0]) return null;
     const toInt = (v) => (v !== undefined && v !== "" && !Number.isNaN(Number(v)) ? Number(v) : null);
-    return {
+    const info = {
       firmware: parts[0],
       userCount: toInt(parts[1]),
       fpCount: toInt(parts[2]),
       attlogCount: toInt(parts[3]),
       lanIp: parts[4] || null,
     };
+    if (parts.length > 5) info.fpAlgVer = parts[5] || null;
+    if (parts.length > 6) info.faceAlgVer = parts[6] || null;
+    if (parts.length > 7) info.faceImgSupport = toInt(parts[7]);
+    if (parts.length > 8) info.faceCount = toInt(parts[8]);
+    if (parts.length > 9) info.devFunFlag = toInt(parts[9]);
+    if (parts.length > 10) info.rawExtra = parts.slice(10);
+    return info;
   }
 
-  // Command push is firmware-specific. We return the documented tab/C: shape but
-  // flag it for real-device verification.
   buildCommandResponse(_device, commands) {
     if (!commands || !commands.length) return "OK";
     // Strip hyphens so 32-char UUID fits inside 35-char ADMS firmware CmdID buffers.
@@ -230,15 +585,34 @@ export class ZKTecoAdapter extends BaseAdapter {
     switch (type) {
       case "read_info":
         return "INFO";
+      case "pull_options":
+        return "GET OPTION";
+      case "reset_stamps":
+        return "SET OPTION Stamp=0";
+      case "pull_logs":
+        return "LOG";
       case "check":
         return "CHECK";
       case "pull_attendance": {
+        if (payload.mode === "tabledata") {
+          return "DATA QUERY tablename=attlog,fielddesc=*,filter=*";
+        }
+        if (payload.unfiltered) {
+          return "DATA QUERY ATTLOG";
+        }
         const start = payload.startTime || "2020-01-01 00:00:00";
         const end = payload.endTime || "2035-12-31 23:59:59";
-        return `DATA QUERY ATTLOG StartTime=${start}\tEndTime=${end}`;
+        const sep = payload.space ? " " : "\t";
+        return `DATA QUERY ATTLOG StartTime=${start}${sep}EndTime=${end}`;
       }
       case "pull_users":
-        return "DATA QUERY USERINFO";
+        return payload.mode === "tabledata"
+          ? "DATA QUERY tablename=user,fielddesc=*,filter=*"
+          : "DATA QUERY USERINFO";
+      case "pull_biodata":
+        return "DATA QUERY tablename=biodata,fielddesc=*,filter=*";
+      case "pull_userpic":
+        return "DATA QUERY tablename=userpic,fielddesc=*,filter=*";
       case "reboot":
         return "REBOOT";
       case "set_time":
@@ -257,7 +631,8 @@ export class ZKTecoAdapter extends BaseAdapter {
   }
 
   parseCommandResult(ctx) {
-    // devicecmd upload: form or tab separated id/result/cmd.
+    // devicecmd upload: form or tab separated id/result/cmd, optionally followed by
+    // newline-separated Key=Value lines (e.g. from CMD=INFO).
     const out = [];
     const body = String(ctx.body || "");
     const q = ctx.query || {};
@@ -265,16 +640,34 @@ export class ZKTecoAdapter extends BaseAdapter {
       out.push({ id: normalizeCommandId(q.id), result: q.result || "", cmd: q.cmd || "" });
       return out;
     }
-    for (const line of body.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      if (!line.includes("\t") && line.includes("=")) {
-        const kv = Object.fromEntries(new URLSearchParams(line.trim()));
+    let lastEntry = null;
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (!line.includes("\t") && line.includes("=") && /(?:^|&)ID=/i.test(line)) {
+        const kv = Object.fromEntries(new URLSearchParams(line));
         const id = normalizeCommandId(kv.ID || kv.id || "");
-        if (id) out.push({ id, result: (kv.Return ?? kv.result ?? "").trim(), cmd: (kv.CMD || kv.cmd || "").trim() });
+        if (id) {
+          lastEntry = { id, result: (kv.Return ?? kv.result ?? "").trim(), cmd: (kv.CMD || kv.cmd || "").trim() };
+          out.push(lastEntry);
+        }
+        continue;
+      }
+      if (lastEntry && !line.includes("\t") && line.includes("=")) {
+        const eq = line.indexOf("=");
+        const k = line.slice(0, eq).trim();
+        const v = line.slice(eq + 1).trim();
+        if (k && !/pass|secret/i.test(k)) {
+          if (!lastEntry.info) lastEntry.info = {};
+          lastEntry.info[k] = v;
+        }
         continue;
       }
       const cols = line.split("\t");
-      if (cols.length >= 2) out.push({ id: normalizeCommandId(cols[0]), result: cols[1].trim(), cmd: "" });
+      if (cols.length >= 2) {
+        lastEntry = { id: normalizeCommandId(cols[0]), result: cols[1].trim(), cmd: "" };
+        out.push(lastEntry);
+      }
     }
     return out;
   }

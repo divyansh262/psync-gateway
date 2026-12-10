@@ -8,6 +8,11 @@ import StatusBadge from "@/components/StatusBadge";
 const COMMAND_TYPES = [
   ["pull_attendance", "Pull attendance logs from device"],
   ["pull_users", "Pull enrolled users from device"],
+  ["pull_biodata", "Pull biometric templates from device"],
+  ["pull_userpic", "Pull user photos from device"],
+  ["pull_options", "Pull device options"],
+  ["reset_stamps", "Reset attendance sync stamp"],
+  ["pull_logs", "Pull all device logs (LOG)"],
   ["check", "Trigger check-in / sync"],
   ["read_info", "Read device info"],
   ["set_time", "Sync device clock"],

@@ -11,7 +11,8 @@ export const TEST_DATABASE_URL =
 export async function resetDb(pool) {
   await pool.query(`
     TRUNCATE outbox, device_alerts, device_commands, device_events, device_heartbeats,
-             device_telemetry, attendance_logs, device_users, device_members, device_claims, devices
+             device_telemetry, device_operation_logs, device_attendance_photos,
+             device_user_biometrics, attendance_logs, device_users, device_members, device_claims, devices
     RESTART IDENTITY CASCADE`);
 }
 

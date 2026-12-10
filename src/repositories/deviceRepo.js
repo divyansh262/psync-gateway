@@ -1,6 +1,7 @@
 // Data access for devices, claims and status transitions.
 const COLS = `id, gym_id, branch_id, serial_number, manufacturer, model, firmware_version,
-  protocol, protocol_version, device_name, timezone, status, last_seen_at, last_heartbeat_at,
+  protocol, protocol_version, device_name, lan_ip, device_info, timezone,
+  punch_mode, debounce_seconds, status, last_seen_at, last_heartbeat_at,
   last_attendance_at, last_success_at, source_ip, source_port, connection_attempts,
   failed_requests, consecutive_failures, expected_heartbeat_seconds, operating_hours,
   claimed_at, first_seen_at, created_at, updated_at`;
@@ -135,15 +136,45 @@ export function createDeviceRepo(pool) {
       );
       return rows[0] || null;
     },
-    async setConfig(id, { timezone, expectedHeartbeatSeconds, operatingHours }) {
+    async setConfig(id, { timezone, expectedHeartbeatSeconds, operatingHours, punchMode, debounceSeconds }) {
       const { rows } = await pool.query(
         `UPDATE devices SET
             timezone = COALESCE($2, timezone),
             expected_heartbeat_seconds = COALESCE($3, expected_heartbeat_seconds),
             operating_hours = COALESCE($4, operating_hours),
+            punch_mode = COALESCE($5, punch_mode),
+            debounce_seconds = COALESCE($6, debounce_seconds),
             updated_at = now()
          WHERE id=$1 RETURNING ${COLS}`,
-        [id, timezone || null, expectedHeartbeatSeconds ?? null, operatingHours ? JSON.stringify(operatingHours) : null]
+        [
+          id,
+          timezone || null,
+          expectedHeartbeatSeconds ?? null,
+          operatingHours ? JSON.stringify(operatingHours) : null,
+          punchMode || null,
+          debounceSeconds ?? null,
+        ]
+      );
+      return rows[0] || null;
+    },
+    async updateInfo(id, { firmware, model, deviceName, lanIp, deviceInfo } = {}) {
+      const { rows } = await pool.query(
+        `UPDATE devices SET
+            firmware_version = COALESCE($2, firmware_version),
+            model = COALESCE($3, model),
+            device_name = COALESCE($4, device_name),
+            lan_ip = COALESCE($5, lan_ip),
+            device_info = COALESCE(device_info, '{}'::jsonb) || COALESCE($6::jsonb, '{}'::jsonb),
+            updated_at = now()
+         WHERE id=$1 RETURNING ${COLS}`,
+        [
+          id,
+          firmware || null,
+          model || null,
+          deviceName || null,
+          lanIp || null,
+          deviceInfo ? JSON.stringify(deviceInfo) : null,
+        ]
       );
       return rows[0] || null;
     },

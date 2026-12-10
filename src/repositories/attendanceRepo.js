@@ -6,47 +6,82 @@ export function createAttendanceRepo(pool) {
       const { rows } = await pool.query(
         `INSERT INTO attendance_logs
            (gym_id, branch_id, device_id, device_serial, member_id, device_user_id,
-            punched_at, verify_method, source_event_id, match_status, delivery_status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending')
+            punched_at, verify_method, punch_state, punch_status_code, work_code, raw_meta,
+            source_event_id, match_status, delivery_status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'pending')
          ON CONFLICT (source_event_id) WHERE source_event_id IS NOT NULL DO NOTHING
          RETURNING id`,
         [
-          rec.gymId || null, rec.branchId || null, rec.deviceId || null, rec.deviceSerial || null,
-          rec.memberId || null, rec.deviceUserId || null, rec.punchedAt, rec.verifyMethod || null,
-          rec.sourceEventId || null, rec.matchStatus || "matched",
+          rec.gymId || null,
+          rec.branchId || null,
+          rec.deviceId || null,
+          rec.deviceSerial || null,
+          rec.memberId || null,
+          rec.deviceUserId || null,
+          rec.punchedAt,
+          rec.verifyMethod || null,
+          rec.punchState || null,
+          rec.punchStatusCode || null,
+          rec.workCode || null,
+          JSON.stringify(rec.rawMeta || {}),
+          rec.sourceEventId || null,
+          rec.matchStatus || "matched",
         ]
       );
       return { inserted: rows.length > 0, id: rows[0]?.id || null };
     },
     async listByDevice({ deviceId, limit = 100, offset = 0 }) {
       const { rows } = await pool.query(
-        `SELECT id, gym_id, branch_id, device_id, member_id, device_user_id, punched_at,
-                verify_method, source_event_id, match_status, delivery_status, created_at
-         FROM attendance_logs WHERE device_id=$1 ORDER BY punched_at DESC LIMIT $2 OFFSET $3`,
+        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.member_id, a.device_user_id,
+                a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code, a.raw_meta,
+                a.source_event_id, a.match_status, a.delivery_status, a.created_at,
+                COALESCE(dm.full_name, du.name) AS member_name,
+                dm.full_name AS linked_member_name,
+                dm.member_code AS member_code,
+                du.name AS device_user_name,
+                du.card AS device_user_card
+         FROM attendance_logs a
+         LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
+         LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
+         WHERE a.device_id=$1 ORDER BY a.punched_at DESC LIMIT $2 OFFSET $3`,
         [deviceId, limit, offset]
       );
       return rows;
     },
     async listUnmatched({ gymId, limit = 100, offset = 0 } = {}) {
       const params = [];
-      let clause = `WHERE match_status = 'unmatched'`;
-      if (gymId) { params.push(gymId); clause += ` AND gym_id = $${params.length}`; }
+      let clause = `WHERE a.match_status = 'unmatched'`;
+      if (gymId) { params.push(gymId); clause += ` AND a.gym_id = $${params.length}`; }
       params.push(limit, offset);
       const { rows } = await pool.query(
-        `SELECT id, gym_id, branch_id, device_id, device_serial, device_user_id, punched_at, match_status, created_at
-         FROM attendance_logs ${clause} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.device_user_id,
+                a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code,
+                a.match_status, a.created_at,
+                COALESCE(dm.full_name, du.name) AS member_name,
+                du.name AS device_user_name,
+                du.card AS device_user_card
+         FROM attendance_logs a
+         LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
+         LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
+         ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
       );
       return rows;
     },
     async listFailed({ gymId, limit = 100, offset = 0 } = {}) {
       const params = [];
-      let clause = `WHERE delivery_status = 'failed'`;
-      if (gymId) { params.push(gymId); clause += ` AND gym_id = $${params.length}`; }
+      let clause = `WHERE a.delivery_status = 'failed'`;
+      if (gymId) { params.push(gymId); clause += ` AND a.gym_id = $${params.length}`; }
       params.push(limit, offset);
       const { rows } = await pool.query(
-        `SELECT id, gym_id, branch_id, device_id, punched_at, created_at
-         FROM attendance_logs ${clause} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.device_user_id,
+                a.punched_at, a.verify_method, a.punch_state, a.delivery_status, a.created_at,
+                COALESCE(dm.full_name, du.name) AS member_name,
+                du.name AS device_user_name
+         FROM attendance_logs a
+         LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
+         LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
+         ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
       );
       return rows;
@@ -73,6 +108,27 @@ export function createAttendanceRepo(pool) {
         [gymId]
       );
       return rows[0].n;
+    },
+    async listUnmatchedByDeviceUser(deviceId, deviceUserId) {
+      const { rows } = await pool.query(
+        `SELECT id, gym_id, branch_id, device_id, device_serial, device_user_id,
+                punched_at, verify_method, punch_state, work_code, source_event_id
+         FROM attendance_logs
+         WHERE device_id=$1 AND device_user_id=$2 AND match_status='unmatched'
+         ORDER BY punched_at ASC, created_at ASC`,
+        [deviceId, deviceUserId]
+      );
+      return rows;
+    },
+    async markMatched(ids, memberId) {
+      if (!ids || ids.length === 0) return 0;
+      const { rowCount } = await pool.query(
+        `UPDATE attendance_logs
+         SET member_id=$2, match_status='matched'
+         WHERE id = ANY($1) AND match_status='unmatched'`,
+        [ids, memberId]
+      );
+      return rowCount;
     },
   };
 }

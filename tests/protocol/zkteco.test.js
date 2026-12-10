@@ -91,7 +91,7 @@ test("handshakeAck returns ADMS GET OPTION FROM block for pushver/aspx options=a
     query: { SN: "EUF7263000673", options: "all", pushver: "2.4.1" },
   });
   assert.match(ack, /^GET OPTION FROM: EUF7263000673\n/);
-  assert.match(ack, /Stamp=0/);
+  assert.match(ack, /ATTLOGStamp=0/);
   assert.match(ack, /TransFlag=1111111111/);
   assert.match(ack, /Realtime=1/);
   assert.equal(a.handshakeAck(), "OK");
@@ -133,6 +133,84 @@ test("buildCommandResponse strips hyphens and parseCommandResult restores UUID",
   assert.equal(framed, "C:fe3663cc780343c7a2ad4e3b8d9554c5:CHECK");
   const parsed = a.parseCommandResult({ query: {}, body: "ID=fe3663cc780343c7a2ad4e3b8d9554c5&Return=0&CMD=CHECK" });
   assert.deepEqual(parsed, [{ id, result: "0", cmd: "CHECK" }]);
+});
+
+test("parseInfo parses all 13 comma-separated fields from ZKTeco INFO", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const info = a.parseInfo("ZLM60-NF28VA-Ver2.0.12,1,1,33,192.168.1.31,10,7,12,0,110,0,0,0");
+  assert.equal(info.firmware, "ZLM60-NF28VA-Ver2.0.12");
+  assert.equal(info.userCount, 1);
+  assert.equal(info.fpCount, 1);
+  assert.equal(info.attlogCount, 33);
+  assert.equal(info.lanIp, "192.168.1.31");
+  assert.equal(info.fpAlgVer, "10");
+  assert.equal(info.faceAlgVer, "7");
+  assert.equal(info.faceImgSupport, 12);
+  assert.equal(info.faceCount, 0);
+  assert.equal(info.devFunFlag, 110);
+});
+
+test("parseOperlogData extracts USER, FP, BIODATA, USERPIC, OPLOG, and OPTIONS", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const parsed = a.parseOperlogData({
+    query: { table: "OPERLOG" },
+    body: [
+      "USER PIN=1\tName=RGl2eWFuc2g=\tPri=14\tPasswd=123\tCard=9988\tGrp=1\tTZ=0000000100000000",
+      "FP PIN=1\tFID=6\tSize=1220\tValid=1\tTMP=QUJDREVGRw==",
+      "BIODATA Pin=1\tNo=0\tIndex=1\tValid=1\tDuress=0\tType=9\tMajorVer=5\tMinorVer=8\tFormat=0\tTmp=WFla",
+      "USERPIC PIN=1\tSize=4\tContent=AQID",
+      "OPLOG 4\t1\t2026-12-09 22:10:45\t0\t0\t0\t0",
+    ].join("\n"),
+  });
+  assert.equal(parsed.users.length, 1);
+  assert.equal(parsed.users[0].name, "Divyansh");
+  assert.equal(parsed.users[0].rawName, "RGl2eWFuc2g=");
+  assert.equal(parsed.users[0].hasPassword, true);
+  assert.equal(parsed.biometrics.length, 3);
+  assert.equal(parsed.biometrics[0].biometricType, "fingerprint");
+  assert.equal(parsed.biometrics[0].bioIndex, "6");
+  assert.equal(parsed.biometrics[1].biometricType, "face");
+  assert.equal(parsed.biometrics[2].biometricType, "photo");
+  assert.equal(parsed.operationLogs.length, 1);
+  assert.equal(parsed.operationLogs[0].opType, "4");
+  assert.equal(parsed.operationLogs[0].opName, "enter_menu");
+  assert.equal(parsed.operationLogs[0].opWho, "1");
+});
+
+test("parseAttendance supports rtlog/querydata key-value format and punch states", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const punches = a.parseAttendance({
+    endpoint: "/iclock/querydata.aspx",
+    query: { type: "attlog" },
+    body: "Pin=7\tVerifyTime=2026-12-10 09:00:00\tStatus=1\tVerify=15\tWorkCode=12\n",
+  });
+  assert.equal(punches.length, 1);
+  assert.equal(punches[0].deviceUserId, "7");
+  assert.equal(punches[0].punchState, "check_out");
+  assert.equal(punches[0].verifyMethod, "face");
+  assert.equal(punches[0].workcode, "12");
+});
+
+test("parseCommandResult extracts multi-line CMD=INFO hardware properties and decodeDeviceName preserves encrypted base64", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const res = a.parseCommandResult({
+    query: {},
+    body: "ID=abc123&Return=0&CMD=INFO\n~DeviceName=x 2008\nMAC=00:17:61:12:84:8a\nTransactionCount=33\n",
+  });
+  assert.equal(res.length, 1);
+  assert.equal(res[0].info["~DeviceName"], "x 2008");
+  assert.equal(res[0].info.MAC, "00:17:61:12:84:8a");
+  assert.equal(res[0].info.TransactionCount, "33");
+
+  const encUser = a.parseOperlogUsers({
+    query: { table: "OPERLOG" },
+    body: "USER PIN=1\tName=iw/+pLUUrv6fpejCC1diXw==\tPri=0\n",
+  });
+  assert.equal(encUser[0].name, "iw/+pLUUrv6fpejCC1diXw==");
 });
 
 

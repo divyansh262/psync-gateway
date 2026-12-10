@@ -30,6 +30,16 @@ export async function startMockGymos({ port = 0 } = {}) {
     return { members: state.members.filter((m) => m.org_id === req.query.gym_id) };
   });
 
+  app.get("/api/gateway/members/resolve", async (req) => {
+    const pin = String(req.query.pin || "").trim();
+    const m = state.members.find(
+      (x) =>
+        x.org_id === req.query.gym_id &&
+        (String(x.biometric_pin || "") === pin || String(x.member_code || "").toLowerCase() === pin.toLowerCase())
+    );
+    return m ? { ok: true, member: m } : { ok: false, reason: "not_found" };
+  });
+
   app.post("/api/gateway/attendance", async (req, reply) => {
     if (state.failNext > 0) {
       state.failNext--;

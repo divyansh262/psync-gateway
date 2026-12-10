@@ -51,10 +51,12 @@ export default async function DeviceDetailPage({ params, searchParams }) {
 
   try {
     const fetches = [api.deviceHealth(id), api.deviceStats(id)];
-    if (tab === "attendance" || tab === "heartbeats") {
+    if (tab === "attendance" || tab === "heartbeats" || tab === "operation-logs") {
       fetches.push(
         tab === "attendance"
           ? api.attendance(id, { limit: 200 })
+          : tab === "operation-logs"
+          ? api.operationLogs(id, { limit: 200 })
           : api.heartbeats(id)
       );
     }
@@ -71,6 +73,7 @@ export default async function DeviceDetailPage({ params, searchParams }) {
     ["attendance", "Attendance"],
     ["members", "Members"],
     ["heartbeats", "Activity"],
+    ["operation-logs", "Op Logs"],
     ["commands", "Commands"],
   ];
 
@@ -109,6 +112,18 @@ export default async function DeviceDetailPage({ params, searchParams }) {
                 <span className="meta-v mono">{device.source_ip}</span>
               </span>
             )}
+            {(device.lan_ip || device.device_info?.lanIp) && (
+              <span className="meta-kv">
+                <span className="meta-k">LAN IP</span>
+                <span className="meta-v mono">{device.lan_ip || device.device_info?.lanIp}</span>
+              </span>
+            )}
+            {device.firmware_version && (
+              <span className="meta-kv">
+                <span className="meta-k">Firmware</span>
+                <span className="meta-v mono">{device.firmware_version}</span>
+              </span>
+            )}
             <span className="meta-kv">
               <span className="meta-k">Timezone</span>
               <span className="meta-v">{device.timezone}</span>
@@ -141,7 +156,7 @@ export default async function DeviceDetailPage({ params, searchParams }) {
       </div>
 
       {tab === "overview" && <OverviewTab device={device} health={health} stats={stats} />}
-      {(tab === "heartbeats" || tab === "attendance") && (
+      {(tab === "heartbeats" || tab === "attendance" || tab === "operation-logs") && (
         <DeviceTab id={id} kind={tab} initialData={tabData} />
       )}
       {tab === "commands" && <ClientCommands id={id} />}
@@ -153,6 +168,8 @@ export default async function DeviceDetailPage({ params, searchParams }) {
 function OverviewTab({ device, health, stats }) {
   const att = stats?.attendance || health?.attendance || {};
   const cond = health?.conditions || {};
+  const latestTelemetryInfo = (health?.telemetry || []).find((t) => t.metric_type === "device_info")?.metric_value || {};
+  const info = { ...latestTelemetryInfo, ...(device.device_info || {}) };
 
   return (
     <>
@@ -165,6 +182,67 @@ function OverviewTab({ device, health, stats }) {
           tone={(att.unmatched || 0) > 0 ? "warn" : "default"}
         />
         <StatCard label="Last Check-in" value={att.last_punch ? fmt(att.last_punch) : "None"} />
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card-head">
+          <h2 className="card-title">Device Hardware &amp; Storage</h2>
+        </div>
+        <div className="card-body">
+          <div className="cond-grid">
+            <div className="cond">
+              <span className="cond-name">Firmware</span>
+              <span className="mono dim">{device.firmware_version || info.firmware || "—"}</span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">Protocol</span>
+              <span className="mono dim">
+                {[device.protocol, device.protocol_version].filter(Boolean).join(" ") || "—"}
+              </span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">LAN IP</span>
+              <span className="mono dim">{device.lan_ip || info.lanIp || "—"}</span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">MAC Address</span>
+              <span className="mono dim">{info.mac || info.capabilities?.MAC || "—"}</span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">Enrolled Users</span>
+              <span className="mono">
+                {info.userCount ?? "—"}
+                {info.maxUserCount ? ` / ${info.maxUserCount * 1000}` : ""}
+              </span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">Fingerprints</span>
+              <span className="mono">
+                {info.fpCount ?? "—"}
+                {info.maxFingerCount ? ` / ${info.maxFingerCount * 1000}` : ""}
+              </span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">Faces</span>
+              <span className="mono">{info.faceCount ?? "—"}</span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">Logs Stored on Device</span>
+              <span className="mono">
+                {info.attlogCount ?? info.transactionCount ?? "—"}
+                {info.maxAttLogCount ? ` / ${info.maxAttLogCount * 10000}` : ""}
+              </span>
+            </div>
+            <div className="cond">
+              <span className="cond-name">Algorithms (FP / Face)</span>
+              <span className="mono dim">
+                {info.fpAlgVer || info.faceAlgVer
+                  ? `${info.fpAlgVer || "—"} / ${info.faceAlgVer || "—"}`
+                  : "—"}
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="card">

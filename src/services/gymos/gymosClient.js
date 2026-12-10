@@ -44,11 +44,17 @@ export function createGymosClient(config, logger) {
       if (branchId) q.set("branch_id", branchId);
       return call("GET", `/api/gateway/gyms?${q.toString()}`);
     },
-    // Members for mapping (id, member_code, full_name, branch_id).
+    // Members for mapping (id, member_code, biometric_pin, full_name, branch_id).
     async listMembers(gymId, branchId) {
       const q = new URLSearchParams({ gym_id: gymId });
       if (branchId) q.set("branch_id", branchId);
       return call("GET", `/api/gateway/members?${q.toString()}`);
+    },
+    // Resolve a single member by biometric PIN / member_code.
+    async resolveMemberByPin(gymId, pin, branchId) {
+      const q = new URLSearchParams({ gym_id: gymId, pin: String(pin) });
+      if (branchId) q.set("branch_id", branchId);
+      return call("GET", `/api/gateway/members/resolve?${q.toString()}`);
     },
     // Forward one attendance event. GymOS dedupes on source_event_id.
     async pushAttendance(event) {

@@ -5,7 +5,7 @@ import iclockRoutes from "../../src/transports/http/iclock.js";
 import { createProtocolRegistry } from "../../src/protocols/registry.js";
 
 function makeHarness() {
-  const calls = { ingested: [], dispatched: 0, completed: [], events: [], users: [], telemetry: [] };
+  const calls = { ingested: [], dispatched: 0, completed: [], events: [], users: [], biometrics: [], opLogs: [], telemetry: [], deviceInfoUpdates: [] };
   const app = Fastify({ logger: false });
   const fakeDevice = { id: "dev-1", serial_number: "EUF7263000673", manufacturer: "ZKTeco", timezone: "Asia/Kolkata" };
 
@@ -26,8 +26,17 @@ function makeHarness() {
       async complete(id, r) { calls.completed.push({ id, r }); },
       async acknowledge() {},
     },
-    deviceRepo: { async touch() {}, async recordFailure() {} },
+    deviceRepo: {
+      async touch() {},
+      async recordFailure() {},
+      async updateInfo(_id, patch) { calls.deviceInfoUpdates.push(patch); },
+    },
     deviceUserRepo: { async upsertMany(_id, users) { calls.users.push(...users); return users.length; } },
+    deviceDataRepo: {
+      async upsertBiometrics(_id, bios) { calls.biometrics.push(...bios); return bios.length; },
+      async upsertOperationLogs(_id, ops) { calls.opLogs.push(...ops); return ops.length; },
+      async upsertAttPhotos() { return 0; },
+    },
     telemetryRepo: { async record(_id, type, val) { calls.telemetry.push({ type, val }); } },
     eventRepo: { async record(ev) { calls.events.push(ev); } },
     config: {},
@@ -82,11 +91,27 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     method: "POST",
     url: "/iclock/cdata.aspx?SN=EUF7263000673&table=OPERLOG&OpStamp=9999",
     headers: { "content-type": "text/plain" },
-    payload: "USER PIN=1\tName=Member One\tPri=0\tPasswd=\tCard=123\tGrp=1\n",
+    payload: [
+      "USER PIN=1\tName=Member One\tPri=0\tPasswd=\tCard=123\tGrp=1",
+      "FP PIN=1\tFID=6\tSize=12\tValid=1\tTMP=QUJD",
+      "OPLOG 4\t0\t2026-12-09 22:10:45\t0\t0\t0\t0",
+    ].join("\n"),
   });
   assert.equal(oper.statusCode, 200);
   assert.equal(oper.body, "OK: 1");
   assert.equal(calls.users.length, 1);
   assert.equal(calls.users[0].name, "Member One");
+  assert.equal(calls.biometrics.length, 1);
+  assert.equal(calls.opLogs.length, 1);
   assert.equal(calls.telemetry[0].val.firmware, "ZLM60-NF28VA-Ver2.0.12");
+
+  const qd = await app.inject({
+    method: "POST",
+    url: "/iclock/querydata.aspx?SN=EUF7263000673&type=attlog",
+    headers: { "content-type": "text/plain" },
+    payload: "1\t2026-12-10 10:15:00\t0\t1\t\n",
+  });
+  assert.equal(qd.statusCode, 200);
+  assert.equal(qd.body, "OK: 1");
+  assert.equal(calls.ingested.length, 2);
 });

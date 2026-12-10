@@ -13,6 +13,8 @@ const claimSchema = z.object({
 const configSchema = z.object({
   timezone: z.string().optional(),
   expected_heartbeat_seconds: z.number().int().positive().optional(),
+  punch_mode: z.enum(["toggle", "in_only", "out_only", "device_state"]).optional(),
+  debounce_seconds: z.number().int().min(0).max(3600).optional(),
   operating_hours: z
     .object({ enabled: z.boolean(), open: z.string(), close: z.string(), tz: z.string().optional() })
     .optional(),
@@ -22,9 +24,14 @@ const commandSchema = z.object({
   command_type: z.enum([
     "set_time",
     "read_info",
+    "pull_options",
+    "reset_stamps",
+    "pull_logs",
     "check",
     "pull_attendance",
     "pull_users",
+    "pull_biodata",
+    "pull_userpic",
     "reboot",
     "sync_users",
     "delete_user",
@@ -43,8 +50,8 @@ const mappingSchema = z.object({
 
 export default async function apiRoutes(app, opts) {
   const {
-    config, health, deviceRegistry, discovery, attendanceRepo, telemetryRepo,
-    heartbeatRepo, eventRepo, commandService, alertService, mappingRepo, deviceUserRepo, deviceRepo, gymos, healthService,
+    config, health, deviceRegistry, discovery, attendance, attendanceRepo, telemetryRepo,
+    heartbeatRepo, eventRepo, commandService, alertService, mappingRepo, deviceUserRepo, deviceDataRepo, deviceRepo, gymos, healthService,
   } = opts;
 
   // Health endpoints are registered on the management instance (public) in
@@ -92,7 +99,15 @@ export default async function apiRoutes(app, opts) {
   app.patch("/api/v1/devices/:id/config", async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = configSchema.parse(req.body);
-    return { device: await deviceRegistry.setConfig(id, body) };
+    return {
+      device: await deviceRegistry.setConfig(id, {
+        timezone: body.timezone,
+        expectedHeartbeatSeconds: body.expected_heartbeat_seconds,
+        operatingHours: body.operating_hours,
+        punchMode: body.punch_mode,
+        debounceSeconds: body.debounce_seconds,
+      }),
+    };
   });
 
   // ---- Telemetry ----
@@ -134,10 +149,63 @@ export default async function apiRoutes(app, opts) {
     return { attendance: await attendanceRepo.listFailed({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
   });
 
-  // ---- Enrolled users reported by device ----
+  // ---- Enrolled users, biometrics, operation logs & photos reported by device ----
   app.get("/api/v1/devices/:id/users", async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     return { users: deviceUserRepo ? await deviceUserRepo.listByDevice(id) : [] };
+  });
+  app.get("/api/v1/devices/:id/biometrics", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const q = z.object({
+      user_id: z.string().optional(),
+      include_template: z.coerce.boolean().default(false),
+      limit: z.coerce.number().int().min(1).max(500).default(500),
+    }).parse(req.query);
+    return {
+      biometrics: deviceDataRepo
+        ? await deviceDataRepo.listBiometrics(id, {
+            deviceUserId: q.user_id,
+            includeTemplate: q.include_template,
+            limit: q.limit,
+          })
+        : [],
+    };
+  });
+  app.get("/api/v1/devices/:id/operation-logs", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const q = z.object({
+      limit: z.coerce.number().int().min(1).max(500).default(200),
+      offset: z.coerce.number().int().min(0).default(0),
+    }).parse(req.query);
+    return {
+      operation_logs: deviceDataRepo ? await deviceDataRepo.listOperationLogs(id, q) : [],
+    };
+  });
+  app.get("/api/v1/devices/:id/photos", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const q = z.object({
+      limit: z.coerce.number().int().min(1).max(200).default(100),
+      offset: z.coerce.number().int().min(0).default(0),
+    }).parse(req.query);
+    return {
+      photos: deviceDataRepo ? await deviceDataRepo.listAttPhotos(id, q) : [],
+    };
+  });
+  app.post("/api/v1/devices/:id/sync", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const createdBy = req.auth?.userId || null;
+    const cmds = [];
+    for (const [commandType, payload] of [
+      ["read_info", {}],
+      ["reset_stamps", {}],
+      ["pull_users", {}],
+      ["pull_attendance", {}],
+      ["pull_logs", {}],
+      ["check", {}],
+    ]) {
+      cmds.push(await commandService.enqueue({ deviceId: id, commandType, payload, createdBy }));
+    }
+    return { commands: cmds };
   });
 
   // ---- Member mapping (device_user_id <-> GymOS member) ----
@@ -157,7 +225,24 @@ export default async function apiRoutes(app, opts) {
       deviceUserId: body.device_user_id, memberId: body.member_id,
       memberCode: body.member_code, fullName: body.full_name,
     });
-    return { mapping: m };
+    const reconciled = attendance ? await attendance.reconcileUnmatched(device, body.device_user_id, m) : 0;
+    return { mapping: m, reconciled };
+  });
+  app.post("/api/v1/devices/:id/auto-map", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const device = await deviceRegistry.get(id);
+    if (!device.gym_id) {
+      throw Errors.conflict("Device must be claimed to a gym before auto-mapping members");
+    }
+    const [deviceUsers, gymMembersRes] = await Promise.all([
+      deviceUserRepo ? deviceUserRepo.listByDevice(id) : Promise.resolve([]),
+      gymos.listMembers(device.gym_id, device.branch_id),
+    ]);
+    const members = gymMembersRes?.members || [];
+    const result = attendance
+      ? await attendance.autoMapDeviceUsers({ device, deviceUsers, members })
+      : { mapped: 0, reconciled: 0, skipped: deviceUsers.length };
+    return { ok: true, ...result };
   });
   app.delete("/api/v1/devices/:id/members/:userId", async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);

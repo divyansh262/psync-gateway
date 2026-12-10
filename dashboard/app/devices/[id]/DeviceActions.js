@@ -14,6 +14,8 @@ export default function DeviceActions({ device }) {
   const [branchId, setBranchId] = useState(device.branch_id || "");
   const [timezone, setTimezone] = useState(device.timezone || "Asia/Kolkata");
   const [hbSeconds, setHbSeconds] = useState(device.expected_heartbeat_seconds || "");
+  const [punchMode, setPunchMode] = useState(device.punch_mode || "toggle");
+  const [debounceSeconds, setDebounceSeconds] = useState(device.debounce_seconds ?? 120);
 
   async function run(fn, okText) {
     setBusy(true);
@@ -35,6 +37,18 @@ export default function DeviceActions({ device }) {
   return (
     <div className="detail-actions-wrap">
       <div className="page-actions detail-actions-row">
+        <button
+          className="btn btn-primary"
+          disabled={busy}
+          onClick={() =>
+            run(
+              () => apiAction(`/api/gateway/api/v1/devices/${device.id}/sync`),
+              "Full sync queued (info, users, biometrics, check-ins). Data will update after the device polls."
+            )
+          }
+        >
+          Sync All Data
+        </button>
         {canClaim && (
           <button
             className="btn btn-primary"
@@ -157,13 +171,42 @@ export default function DeviceActions({ device }) {
                 placeholder="300"
               />
             </div>
+            <div className="form-row">
+              <label>Check-In / Out Mode</label>
+              <select
+                className="input"
+                value={punchMode}
+                onChange={(e) => setPunchMode(e.target.value)}
+              >
+                <option value="toggle">Smart Toggle (auto check-in / check-out)</option>
+                <option value="in_only">Check-In Only (entrance terminal)</option>
+                <option value="out_only">Check-Out Only (exit terminal)</option>
+                <option value="device_state">Use Device In/Out Key State</option>
+              </select>
+            </div>
+            <div className="form-row">
+              <label>Double-Tap Debounce (seconds)</label>
+              <input
+                className="input"
+                type="number"
+                min={0}
+                max={3600}
+                value={debounceSeconds}
+                onChange={(e) => setDebounceSeconds(e.target.value)}
+                placeholder="120"
+              />
+            </div>
             <div className="form-actions">
               <button
                 className="btn btn-primary"
                 disabled={busy}
                 onClick={() =>
                   run(async () => {
-                    const body = { timezone };
+                    const body = {
+                      timezone,
+                      punch_mode: punchMode,
+                      debounce_seconds: Number(debounceSeconds || 0),
+                    };
                     if (hbSeconds) body.expected_heartbeat_seconds = Number(hbSeconds);
                     await apiAction(`/api/gateway/api/v1/devices/${device.id}/config`, {
                       method: "PATCH",

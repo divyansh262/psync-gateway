@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiAction, usePoll } from "@/lib/usePoll";
 
@@ -11,6 +11,26 @@ export default function ClientMembers({ id, device }) {
     `/api/gateway/api/v1/devices/${id}/users`,
     10000
   );
+  const gymMembersUrl = device?.gym_id
+    ? `/api/gateway/api/v1/gymos/members?gym_id=${encodeURIComponent(device.gym_id)}${device.branch_id ? `&branch_id=${encodeURIComponent(device.branch_id)}` : ""}`
+    : null;
+  const [gymMembers, setGymMembers] = useState([]);
+  useEffect(() => {
+    if (!gymMembersUrl) {
+      setGymMembers([]);
+      return;
+    }
+    let alive = true;
+    fetch(gymMembersUrl, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (alive && json?.members) setGymMembers(json.members);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [gymMembersUrl]);
   const mappings = data?.mappings || [];
   const deviceUsers = usersData?.users || [];
   const mappedPins = new Set(mappings.map((m) => String(m.device_user_id)));
@@ -20,18 +40,38 @@ export default function ClientMembers({ id, device }) {
   const [memberId, setMemberId] = useState("");
   const [memberCode, setMemberCode] = useState("");
   const [fullName, setFullName] = useState("");
+  const [memberFilter, setMemberFilter] = useState("");
   const [msg, setMsg] = useState(null);
   const [pullMsg, setPullMsg] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  async function pullFromDevice() {
+  async function autoMap() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await apiAction(`/api/gateway/api/v1/devices/${id}/auto-map`, { body: {} });
+      setMsg({
+        ok: true,
+        text: `Auto-mapped ${res.mapped ?? 0} member(s) by PIN and forwarded ${res.reconciled ?? 0} past punch(es).`,
+      });
+      reload();
+      reloadUsers();
+      router.refresh();
+    } catch (err) {
+      setMsg({ ok: false, text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pullCommand(commandType, label) {
     setBusy(true);
     setPullMsg(null);
     try {
       await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
-        body: { command_type: "pull_users", payload: {} },
+        body: { command_type: commandType, payload: {} },
       });
-      setPullMsg({ ok: true, text: "Queued DATA QUERY USERINFO. Users will appear after the device's next ~30s poll." });
+      setPullMsg({ ok: true, text: `Queued ${label}. Data will update after the device polls.` });
       setTimeout(reloadUsers, 5000);
     } catch (err) {
       setPullMsg({ ok: false, text: err.message });
@@ -98,7 +138,15 @@ export default function ClientMembers({ id, device }) {
             <button className="btn btn-sm" onClick={reloadUsers} disabled={busy}>
               Refresh
             </button>
-            <button className="btn btn-sm btn-primary" onClick={pullFromDevice} disabled={busy}>
+            {!needsClaim && (
+              <button className="btn btn-sm" onClick={autoMap} disabled={busy}>
+                Auto-Match by PIN
+              </button>
+            )}
+            <button className="btn btn-sm" onClick={() => pullCommand("pull_biodata", "DATA QUERY biodata")} disabled={busy}>
+              Pull Biometrics
+            </button>
+            <button className="btn btn-sm btn-primary" onClick={() => pullCommand("pull_users", "DATA QUERY USERINFO")} disabled={busy}>
               Pull Users from Device
             </button>
           </div>
@@ -124,7 +172,8 @@ export default function ClientMembers({ id, device }) {
                   <tr>
                     <th>PIN</th>
                     <th>Name</th>
-                    <th>Card</th>
+                    <th>Card / Grp</th>
+                    <th>Biometrics</th>
                     <th>Privilege</th>
                     <th>Status</th>
                     <th></th>
@@ -133,12 +182,41 @@ export default function ClientMembers({ id, device }) {
                 <tbody>
                   {deviceUsers.map((u) => {
                     const isLinked = mappedPins.has(String(u.device_user_id));
+                    const priLabel =
+                      u.privilege === "14" ? "Admin (14)"
+                      : u.privilege === "6" ? "Manager (6)"
+                      : u.privilege === "2" ? "Enroller (2)"
+                      : u.privilege === "0" ? "User (0)"
+                      : u.privilege ?? "—";
+                    const bioParts = [];
+                    if (u.fingerprint_count > 0) bioParts.push(`FP ×${u.fingerprint_count}`);
+                    if (u.face_count > 0) bioParts.push(`Face ×${u.face_count}`);
+                    if (u.palm_count > 0) bioParts.push(`Palm ×${u.palm_count}`);
+                    if (u.photo_count > 0) bioParts.push("Photo");
+                    if (u.has_password) bioParts.push("PIN/Pwd");
                     return (
                       <tr key={u.id}>
                         <td className="mono">{u.device_user_id}</td>
-                        <td>{u.name || "—"}</td>
-                        <td className="mono dim">{u.card || "—"}</td>
-                        <td className="mono dim">{u.privilege ?? "—"}</td>
+                        <td>
+                          <div>{u.name || "—"}</div>
+                          {u.raw_meta?.TZ && (
+                            <div className="faint mono" style={{ fontSize: 11 }}>
+                              TZ {u.raw_meta.TZ}
+                            </div>
+                          )}
+                        </td>
+                        <td className="mono dim">
+                          <div>{u.card || "—"}</div>
+                          {u.group_id && (
+                            <div className="faint" style={{ fontSize: 11 }}>
+                              Grp {u.group_id}
+                            </div>
+                          )}
+                        </td>
+                        <td className="dim">
+                          {bioParts.length ? bioParts.join(" · ") : "—"}
+                        </td>
+                        <td className="mono dim">{priLabel}</td>
                         <td>
                           <span className={`badge ${isLinked ? "tone-ok" : "tone-info"}`}>
                             {isLinked ? "Linked" : "Unlinked"}
@@ -191,6 +269,55 @@ export default function ClientMembers({ id, device }) {
                 placeholder="1001"
               />
             </div>
+            {gymMembers.length > 0 && (
+              <div className="form-row">
+                <label>Pick Gym Member</label>
+                <input
+                  className="input"
+                  style={{ marginBottom: 6 }}
+                  disabled={needsClaim}
+                  value={memberFilter}
+                  onChange={(e) => setMemberFilter(e.target.value)}
+                  placeholder="Search member by name, phone, PIN, or code…"
+                />
+                <select
+                  className="input"
+                  disabled={needsClaim}
+                  value={memberId}
+                  onChange={(e) => {
+                    const selected = gymMembers.find((m) => m.id === e.target.value);
+                    setMemberId(e.target.value);
+                    if (selected) {
+                      setFullName(selected.full_name || "");
+                      setMemberCode(selected.member_code || "");
+                      if (!userId && (selected.biometric_pin || selected.member_code)) {
+                        setUserId(selected.biometric_pin || selected.member_code || "");
+                      }
+                    }
+                  }}
+                >
+                  <option value="">Select member…</option>
+                  {gymMembers
+                    .filter((m) => {
+                      const q = memberFilter.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        (m.full_name || "").toLowerCase().includes(q) ||
+                        (m.phone || "").includes(q) ||
+                        (m.biometric_pin || "").toLowerCase().includes(q) ||
+                        (m.member_code || "").toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 100)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.full_name}
+                        {m.biometric_pin ? ` (PIN ${m.biometric_pin})` : m.member_code ? ` (${m.member_code})` : ""}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             <div className="form-row">
               <label>Member ID</label>
               <input

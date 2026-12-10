@@ -77,6 +77,7 @@ export default async function AttendancePage({ searchParams }) {
                     <th>Time</th>
                     <th>Device</th>
                     <th>Device PIN</th>
+                    <th>Name</th>
                     <th>Verify</th>
                     <th>Status</th>
                     <th></th>
@@ -96,7 +97,10 @@ export default async function AttendancePage({ searchParams }) {
                         )}
                       </td>
                       <td className="mono">{a.device_user_id || "—"}</td>
-                      <td className="dim">{a.verify_method || "—"}</td>
+                      <td>{a.member_name || a.device_user_name || "—"}</td>
+                      <td className="dim">
+                        {[a.punch_state?.replace(/_/g, " "), a.verify_method].filter(Boolean).join(" · ") || "—"}
+                      </td>
                       <td>
                         <StatusBadge status={view === "failed" ? a.delivery_status : a.match_status} />
                       </td>

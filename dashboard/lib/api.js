@@ -62,6 +62,9 @@ export const api = {
   commands: (id) => request(`/api/v1/devices/${id}/commands`),
   mappings: (id) => request(`/api/v1/devices/${id}/members`),
   deviceUsers: (id) => request(`/api/v1/devices/${id}/users`),
+  biometrics: (id, params = {}) => request(`/api/v1/devices/${id}/biometrics${qs(params)}`),
+  operationLogs: (id, params = {}) => request(`/api/v1/devices/${id}/operation-logs${qs(params)}`),
+  photos: (id, params = {}) => request(`/api/v1/devices/${id}/photos${qs(params)}`),
 
   // Attendance queues
   unmatched: (params = {}) => request(`/api/v1/attendance/unmatched${qs(params)}`),

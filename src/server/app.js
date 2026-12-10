@@ -12,6 +12,7 @@ import { createTelemetryRepo, createHeartbeatRepo, createEventRepo } from "../re
 import { createCommandRepo } from "../repositories/commandRepo.js";
 import { createMemberMappingRepo, createAlertRepo } from "../repositories/mappingRepo.js";
 import { createDeviceUserRepo } from "../repositories/deviceUserRepo.js";
+import { createDeviceDataRepo } from "../repositories/deviceDataRepo.js";
 import { createOutboxRepo } from "../repositories/outboxRepo.js";
 import { createDeviceDiscoveryService } from "../services/device-discovery/deviceDiscoveryService.js";
 import { createDeviceRegistryService } from "../services/device-registry/deviceRegistryService.js";
@@ -53,13 +54,14 @@ export async function buildApp(overrides = {}) {
   const commandRepo = createCommandRepo(pool);
   const mappingRepo = createMemberMappingRepo(pool);
   const deviceUserRepo = createDeviceUserRepo(pool);
+  const deviceDataRepo = createDeviceDataRepo(pool);
   const alertRepo = createAlertRepo(pool);
   const outboxRepo = createOutboxRepo(pool);
 
   // Services
   const discovery = createDeviceDiscoveryService({ deviceRepo, eventRepo, logger });
   const deviceRegistry = createDeviceRegistryService({ deviceRepo, claimRepo: deviceRepo, gymos, config, logger });
-  const attendance = createAttendanceService({ deviceRepo, attendanceRepo, mappingRepo, outboxRepo, rabbitQueue, telemetryRepo, logger });
+  const attendance = createAttendanceService({ deviceRepo, attendanceRepo, mappingRepo, outboxRepo, rabbitQueue, telemetryRepo, gymos, logger });
   const heartbeat = createHeartbeatService({ deviceRepo, heartbeatRepo, alertRepo, gymos, config, logger });
   const healthService = createHealthService({ deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, alertRepo, pool, rabbitQueue, startedAt });
   const alertService = createAlertService({ alertRepo });
@@ -70,7 +72,7 @@ export async function buildApp(overrides = {}) {
     config, logger, registry, discovery, deviceRegistry, attendance, heartbeat,
     healthService, alertService, commandService, outbox, rabbitQueue, gymos, pool, startedAt,
     deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, eventRepo, commandRepo,
-    mappingRepo, deviceUserRepo, alertRepo, outboxRepo,
+    mappingRepo, deviceUserRepo, deviceDataRepo, alertRepo, outboxRepo,
   };
 
   // ---- Device listener (legacy HTTP, isolated) ----

@@ -39,6 +39,8 @@ export function createHealthService({ deviceRepo, attendanceRepo, telemetryRepo,
       device: {
         id: device.id, serial: device.serial_number, manufacturer: device.manufacturer,
         model: device.model, firmware: device.firmware_version, protocol: device.protocol,
+        protocolVersion: device.protocol_version, deviceName: device.device_name,
+        lanIp: device.lan_ip, deviceInfo: device.device_info || {},
         gymId: device.gym_id, branchId: device.branch_id, status: device.status,
         timezone: device.timezone, lastSeenAt: device.last_seen_at,
         lastHeartbeatAt: device.last_heartbeat_at, lastAttendanceAt: device.last_attendance_at,

@@ -6,6 +6,7 @@
 // This plugin is registered on the DEVICE listener only (never the management
 // listener), so device traffic can be isolated at the network/proxy layer.
 import { metrics } from "../../metrics/registry.js";
+import { deviceLocalToUtc } from "../../utils/time.js";
 
 function clientIp(req) {
   return req.ip || req.socket?.remoteAddress || null;
@@ -15,10 +16,31 @@ function normalizeEndpoint(rawPath) {
   return String(rawPath || "").replace(/\.aspx$/i, "").toLowerCase();
 }
 
+const DATA_TABLES = new Set([
+  "operlog",
+  "user",
+  "userinfo",
+  "biodata",
+  "templatev10",
+  "userpic",
+  "biophoto",
+  "attphoto",
+  "options",
+  "tabledata",
+]);
+
+function extractOperlog(adapter, ctx) {
+  if (typeof adapter.parseOperlogData === "function") {
+    return adapter.parseOperlogData(ctx);
+  }
+  const users = typeof adapter.parseOperlogUsers === "function" ? adapter.parseOperlogUsers(ctx) : [];
+  return { users, biometrics: [], operationLogs: [], attPhotos: [], deviceOptions: {} };
+}
+
 export default async function iclockRoutes(app, opts) {
   const {
     registry, discovery, attendance, commandService: commands, deviceRepo,
-    deviceUserRepo, telemetryRepo, eventRepo, config, logger,
+    deviceUserRepo, deviceDataRepo, telemetryRepo, eventRepo, config, logger,
   } = opts;
 
   // Legacy ADMS firmware may POST tab-delimited text with form or binary content-types.
@@ -40,7 +62,6 @@ export default async function iclockRoutes(app, opts) {
     // 1. Resolve adapter.
     const adapter = registry.resolve(req);
     if (!adapter) {
-      // Unknown protocol: capture safely, do not expose sensitive data.
       const desc = registry.describeUnknown(req, req.body);
       logger.warn({ requestId, ip, desc }, "unsupported device protocol");
       await eventRepo.record({
@@ -66,19 +87,120 @@ export default async function iclockRoutes(app, opts) {
       sourceIp: ip, sourcePort: req.socket?.remotePort || null, requestId, endpoint,
     });
 
-    const table = String(req.query?.table || "").toLowerCase();
+    const table = String(req.query?.table || req.query?.tablename || req.query?.type || "").toLowerCase();
     let body = "OK";
     let status = "ok";
 
+    async function processDataUpload(rawBody, sourceKind) {
+      const ctx = { query: req.query, body: rawBody, endpoint, method };
+      const punches = adapter.parseAttendance(ctx);
+      const parsed = extractOperlog(adapter, ctx);
+
+      let attSummary = { received: 0, stored: 0, duplicate: 0, unmatched: 0, invalid: 0, failed: 0 };
+      if (punches.length > 0) {
+        attSummary = await attendance.ingest(device, punches);
+      }
+
+      const savedUsers = deviceUserRepo && parsed.users.length
+        ? await deviceUserRepo.upsertMany(device.id, parsed.users)
+        : 0;
+
+      const savedBio = deviceDataRepo && parsed.biometrics.length
+        ? await deviceDataRepo.upsertBiometrics(device.id, parsed.biometrics)
+        : 0;
+
+      const opLogsWithUtc = parsed.operationLogs.map((op) => ({
+        ...op,
+        occurredAt: (op.timeRaw ? deviceLocalToUtc(op.timeRaw, device.timezone || "Asia/Kolkata") : null) || op.occurredAtLocal,
+      }));
+      const savedOps = deviceDataRepo && opLogsWithUtc.length
+        ? await deviceDataRepo.upsertOperationLogs(device.id, opLogsWithUtc)
+        : 0;
+
+      const photosWithUtc = parsed.attPhotos.map((p) => ({
+        ...p,
+        punchedAt: p.timeRaw ? deviceLocalToUtc(p.timeRaw, device.timezone || "Asia/Kolkata") : null,
+      }));
+      const savedPhotos = deviceDataRepo && photosWithUtc.length
+        ? await deviceDataRepo.upsertAttPhotos(device.id, photosWithUtc)
+        : 0;
+
+      const optKeys = Object.keys(parsed.deviceOptions || {});
+      if (optKeys.length > 0) {
+        if (telemetryRepo) {
+          await telemetryRepo.record(device.id, "device_options", parsed.deviceOptions, "device");
+        }
+        if (typeof deviceRepo.updateInfo === "function") {
+          await deviceRepo.updateInfo(device.id, {
+            deviceName: parsed.deviceOptions["~DeviceName"] || parsed.deviceOptions.DeviceName || null,
+            model: parsed.deviceOptions.Model || parsed.deviceOptions.DeviceType || null,
+            firmware: parsed.deviceOptions.FirmVer || parsed.deviceOptions["~ZKFPVersion"] || null,
+            lanIp: parsed.deviceOptions.IPAddress || null,
+            deviceInfo: { options: parsed.deviceOptions },
+          });
+        }
+      }
+
+      const totalSaved = punches.length + savedUsers + savedBio + savedOps + savedPhotos + (optKeys.length ? 1 : 0);
+      const preview = rawBody
+        .slice(0, 200)
+        .replace(/Passwd=[^\t\r\n]*/gi, "Passwd=***")
+        .replace(/TMP=[^\t\r\n]*/gi, "TMP=***");
+
+      logger.info(
+        {
+          deviceId: device.id,
+          serial: device.serial_number,
+          sourceKind,
+          table,
+          bodyBytes: rawBody.length,
+          punches: punches.length,
+          usersParsed: parsed.users.length,
+          usersSaved: savedUsers,
+          biometricsSaved: savedBio,
+          opLogsSaved: savedOps,
+          photosSaved: savedPhotos,
+          optionsKeys: optKeys.length,
+          preview,
+        },
+        "device data upload processed"
+      );
+
+      await eventRepo.record({
+        deviceId: device.id,
+        requestId,
+        eventType: punches.length > 0 && table === "attlog" ? "attendance" : (table || sourceKind),
+        endpoint,
+        method,
+        sourceIp: ip,
+        protocol: adapter.protocol,
+        processingStatus: "processed",
+        metadata: {
+          table,
+          sourceKind,
+          bodyBytes: rawBody.length,
+          ...attSummary,
+          usersParsed: parsed.users.length,
+          usersSaved: savedUsers,
+          biometricsSaved: savedBio,
+          opLogsSaved: savedOps,
+          photosSaved: savedPhotos,
+          optionsKeys: optKeys.length,
+        },
+      });
+
+      return { totalSaved, punchesCount: punches.length, savedUsers };
+    }
+
     try {
       // 3. Route by endpoint / table.
-      if (method === "POST" && route === "/iclock/cdata" && table === "attlog") {
+      if (method === "POST" && route === "/iclock/cdata" && (table === "attlog" || table === "rtlog")) {
         const rawBody = String(req.body || "");
-        const punches = adapter.parseAttendance({ query: req.query, body: rawBody });
+        const punches = adapter.parseAttendance({ query: req.query, body: rawBody, endpoint });
         const summary = await attendance.ingest(device, punches);
         if (rawBody.length > 0 && punches.length === 0) {
           logger.warn(
-            { deviceId: device.id, serial: device.serial_number, bodyBytes: rawBody.length, sampleCols: rawBody.split(/\r?\n/)[0]?.split("\t").length || 0 },
+            { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, sampleCols: rawBody.split(/\r?\n/)[0]?.split("\t").length || 0 },
             "attlog body contained no parseable punches"
           );
         } else {
@@ -93,31 +215,27 @@ export default async function iclockRoutes(app, opts) {
           protocol: adapter.protocol, processingStatus: "processed",
           metadata: { table, received: summary.received, stored: summary.stored, duplicate: summary.duplicate, unmatched: summary.unmatched, invalid: summary.invalid },
         });
-      } else if (method === "POST" && route === "/iclock/cdata" && table === "operlog") {
+      } else if (method === "POST" && route === "/iclock/cdata" && DATA_TABLES.has(table)) {
         const rawBody = String(req.body || "");
-        const users = typeof adapter.parseOperlogUsers === "function"
-          ? adapter.parseOperlogUsers({ query: req.query, body: rawBody })
-          : [];
-        const savedUsers = deviceUserRepo && users.length ? await deviceUserRepo.upsertMany(device.id, users) : 0;
-        const preview = rawBody
-          .slice(0, 160)
-          .replace(/Passwd=[^\t\r\n]*/gi, "Passwd=***");
-        logger.info(
-          { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, usersParsed: users.length, usersSaved: savedUsers, preview },
-          "operlog upload processed"
-        );
-        body = adapter.attendanceAck(savedUsers);
-        await eventRepo.record({
-          deviceId: device.id, requestId, eventType: "operlog", endpoint, method, sourceIp: ip,
-          protocol: adapter.protocol, processingStatus: "processed",
-          metadata: { table, bodyBytes: rawBody.length, usersParsed: users.length, usersSaved: savedUsers },
-        });
+        const res = await processDataUpload(rawBody, "cdata");
+        body = adapter.attendanceAck(table === "operlog" ? (res.savedUsers || res.totalSaved) : res.totalSaved);
+      } else if (method === "POST" && route === "/iclock/querydata") {
+        const rawBody = String(req.body || "");
+        const res = await processDataUpload(rawBody, "querydata");
+        body = adapter.attendanceAck(res.totalSaved);
       } else if (route === "/iclock/getrequest") {
         const { body: cmdBody } = await commands.dispatch(device);
         body = cmdBody;
         const info = typeof adapter.parseInfo === "function" ? adapter.parseInfo(req.query?.INFO) : null;
-        if (info && telemetryRepo) {
-          await telemetryRepo.record(device.id, "device_info", info, "device");
+        if (info) {
+          if (telemetryRepo) await telemetryRepo.record(device.id, "device_info", info, "device");
+          if (typeof deviceRepo.updateInfo === "function") {
+            await deviceRepo.updateInfo(device.id, {
+              firmware: info.firmware,
+              lanIp: info.lanIp,
+              deviceInfo: info,
+            });
+          }
         }
         await eventRepo.record({
           deviceId: device.id, requestId, eventType: "getrequest", endpoint, method, sourceIp: ip,
@@ -128,10 +246,30 @@ export default async function iclockRoutes(app, opts) {
         const rawBody = String(req.body || "");
         const results = adapter.parseCommandResult({ query: req.query, body: rawBody });
         logger.info(
-          { deviceId: device.id, serial: device.serial_number, results, rawBody: rawBody.slice(0, 300) },
+          { deviceId: device.id, serial: device.serial_number, results, rawBody: rawBody.slice(0, 1000) },
           "devicecmd callback received"
         );
         for (const r of results) {
+          if (r.info && Object.keys(r.info).length > 0) {
+            if (telemetryRepo) {
+              await telemetryRepo.record(device.id, "device_capabilities", r.info, "device");
+            }
+            if (typeof deviceRepo.updateInfo === "function") {
+              await deviceRepo.updateInfo(device.id, {
+                model: r.info["~DeviceName"] || r.info.DeviceName || r.info.Model || null,
+                deviceName: r.info["~DeviceName"] || r.info.DeviceName || null,
+                lanIp: r.info.IPAddress || null,
+                deviceInfo: {
+                  capabilities: r.info,
+                  mac: r.info.MAC || null,
+                  maxAttLogCount: r.info["~MaxAttLogCount"] ? Number(r.info["~MaxAttLogCount"]) : null,
+                  maxUserCount: r.info["~MaxUserCount"] ? Number(r.info["~MaxUserCount"]) : null,
+                  maxFingerCount: r.info["~MaxFingerCount"] ? Number(r.info["~MaxFingerCount"]) : null,
+                  transactionCount: r.info.TransactionCount ? Number(r.info.TransactionCount) : null,
+                },
+              });
+            }
+          }
           if (r.result === "OK" || r.result === "1" || r.result === "0") await commands.complete(r.id, r);
           else await commands.acknowledge(r.id, r);
         }
@@ -141,8 +279,23 @@ export default async function iclockRoutes(app, opts) {
           protocol: adapter.protocol, processingStatus: "processed", metadata: { results: results.length },
         });
       } else {
-        // Registration / registry / other -> handshake ack.
+        // Registration / registry / push / cdata GET -> handshake ack.
+        const rawBody = String(req.body || "");
+        logger.info(
+          { deviceId: device.id, serial: device.serial_number, method, endpoint, query: hs.raw?.query || req.query, bodyBytes: rawBody.length },
+          "device registration/handshake"
+        );
+        if (hs.raw?.query && typeof deviceRepo.updateInfo === "function") {
+          await deviceRepo.updateInfo(device.id, {
+            deviceInfo: { handshakeQuery: hs.raw.query },
+          });
+        }
         body = adapter.handshakeAck({ query: req.query, endpoint, method, serial: hs.serial });
+        await eventRepo.record({
+          deviceId: device.id, requestId, eventType: "registration", endpoint, method, sourceIp: ip,
+          protocol: adapter.protocol, processingStatus: "processed",
+          metadata: { query: hs.raw?.query || {}, bodyPreview: rawBody ? rawBody.slice(0, 200) : null },
+        });
       }
     } catch (err) {
       status = "error";
@@ -150,7 +303,7 @@ export default async function iclockRoutes(app, opts) {
       logger.error({ err: err.message, requestId, deviceId: device.id, endpoint }, "device request handler error");
       await deviceRepo.recordFailure(device.id);
       reply.type("text/plain");
-      return reply.code(200).send("OK"); // never break the device; it will retry
+      return reply.code(200).send("OK");
     }
 
     // 4. Heartbeat touch with measured response time.
