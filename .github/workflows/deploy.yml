@@ -23,7 +23,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - run: node --test --test-concurrency=1 tests/unit tests/protocol
+      - run: node --test --test-concurrency=1 tests/unit/*.test.js tests/protocol/*.test.js
 
   deploy:
     name: ssh + rebuild vps
