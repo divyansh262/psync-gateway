@@ -216,14 +216,22 @@ export class ZKTecoAdapter extends BaseAdapter {
     const q = ctx.query || {};
     const serial = q.SN || q.sn || null;
     if (!serial) return null;
+    const serialStr = String(serial).trim();
     const opts = String(q.options || "");
     const verMatch = opts.match(/ver=([^&]+)/i) || (q.ver ? [null, q.ver] : null);
     const mfrMatch = opts.match(/mfr=([^&]+)/i) || (q.mfr ? [null, q.mfr] : null);
     const infoFirmware = firmwareFromInfo(q.INFO || q.info);
+    const deviceType =
+      q.DeviceType && !/^(?:att|acc)$/i.test(String(q.DeviceType).trim()) ? q.DeviceType : null;
+    const inferredMfr = mfrMatch
+      ? mfrMatch[1]
+      : /^(?:EUF|ESSL)/i.test(serialStr)
+      ? "eSSL"
+      : "ZKTeco";
     return {
-      serial: String(serial).trim(),
-      manufacturer: mfrMatch ? mfrMatch[1] : "ZKTeco",
-      model: q.model || q.Model || q.DeviceType || null,
+      serial: serialStr,
+      manufacturer: inferredMfr,
+      model: q.model || q.Model || deviceType || null,
       firmware: verMatch ? verMatch[1] : q.ver || q.FirmVer || infoFirmware || null,
       protocol: "ADMS",
       protocolVersion: q.pushver ? `PUSH-${String(q.pushver).trim()}` : "PUSH-1.0",
@@ -334,7 +342,8 @@ export class ZKTecoAdapter extends BaseAdapter {
           "Delay=10",
           "TransTimes=00:00;14:05",
           "TransInterval=1",
-          "TransFlag=1111111111",
+          "TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFPImag\tFACE\tUserPic\tBioPhoto",
+          "TimeZone=330",
           "Realtime=1",
           "Encrypt=0",
           "ServerVer=3.0.1",
@@ -588,6 +597,8 @@ export class ZKTecoAdapter extends BaseAdapter {
       case "pull_options":
         return "GET OPTION";
       case "reset_stamps":
+        if (payload.table === "attlog") return "SET OPTION ATTLOGStamp=0";
+        if (payload.table === "operlog") return "SET OPTION OPERLOGStamp=0";
         return "SET OPTION Stamp=0";
       case "pull_logs":
         return "LOG";

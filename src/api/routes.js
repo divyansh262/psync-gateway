@@ -197,6 +197,7 @@ export default async function apiRoutes(app, opts) {
     const cmds = [];
     for (const [commandType, payload] of [
       ["read_info", {}],
+      ["reset_stamps", { table: "attlog" }],
       ["reset_stamps", {}],
       ["pull_users", {}],
       ["pull_attendance", {}],

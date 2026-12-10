@@ -92,9 +92,25 @@ test("handshakeAck returns ADMS GET OPTION FROM block for pushver/aspx options=a
   });
   assert.match(ack, /^GET OPTION FROM: EUF7263000673\n/);
   assert.match(ack, /ATTLOGStamp=0/);
-  assert.match(ack, /TransFlag=1111111111/);
+  assert.match(ack, /TransFlag=TransData AttLog/);
   assert.match(ack, /Realtime=1/);
   assert.equal(a.handshakeAck(), "OK");
+});
+
+test("registry detects eSSL devices by EUF serial prefix ahead of ZKTeco", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.resolve({
+    url: "/iclock/cdata.aspx?SN=EUF7263000673&options=all&pushver=2.4.1&DeviceType=att",
+    method: "GET",
+    query: { SN: "EUF7263000673", options: "all", pushver: "2.4.1", DeviceType: "att" },
+    headers: {},
+  });
+  assert.equal(a.manufacturer, "eSSL");
+  const hs = a.parseHandshake({
+    query: { SN: "EUF7263000673", options: "all", pushver: "2.4.1", DeviceType: "att" },
+  });
+  assert.equal(hs.manufacturer, "eSSL");
+  assert.equal(hs.model, null);
 });
 
 test("parseOperlogUsers extracts USER records without storing password", () => {

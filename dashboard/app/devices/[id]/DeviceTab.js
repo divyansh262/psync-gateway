@@ -42,10 +42,13 @@ export default function DeviceTab({ id, kind, initialData = null }) {
     setPullMsg(null);
     try {
       await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
+        body: { command_type: "reset_stamps", payload: { table: "attlog" } },
+      });
+      await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
         body: { command_type: "pull_attendance", payload: {} },
       });
       await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
-        body: { command_type: "pull_attendance", payload: { mode: "tabledata" } },
+        body: { command_type: "check", payload: {} },
       });
       setPullMsg({ ok: true, text: "Queued attendance pull commands. Records will appear after the device polls." });
       setTimeout(reload, 6000);

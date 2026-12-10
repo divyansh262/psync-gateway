@@ -50,8 +50,14 @@ export function createDeviceRepo(pool) {
             source_ip = EXCLUDED.source_ip,
             source_port = EXCLUDED.source_port,
             connection_attempts = devices.connection_attempts + 1,
-            manufacturer = COALESCE(EXCLUDED.manufacturer, devices.manufacturer),
-            model = COALESCE(EXCLUDED.model, devices.model),
+            manufacturer = CASE
+              WHEN EXCLUDED.manufacturer = 'eSSL' THEN 'eSSL'
+              ELSE COALESCE(devices.manufacturer, EXCLUDED.manufacturer)
+            END,
+            model = CASE
+              WHEN devices.model IN ('att', 'acc') THEN COALESCE(EXCLUDED.model, devices.device_name)
+              ELSE COALESCE(devices.model, EXCLUDED.model)
+            END,
             firmware_version = COALESCE(EXCLUDED.firmware_version, devices.firmware_version),
             protocol = COALESCE(EXCLUDED.protocol, devices.protocol),
             protocol_version = COALESCE(EXCLUDED.protocol_version, devices.protocol_version),
@@ -161,7 +167,10 @@ export function createDeviceRepo(pool) {
       const { rows } = await pool.query(
         `UPDATE devices SET
             firmware_version = COALESCE($2, firmware_version),
-            model = COALESCE($3, model),
+            model = CASE
+              WHEN model IS NULL OR model IN ('att', 'acc') THEN COALESCE($3, $4, model)
+              ELSE COALESCE($3, model)
+            END,
             device_name = COALESCE($4, device_name),
             lan_ip = COALESCE($5, lan_ip),
             device_info = COALESCE(device_info, '{}'::jsonb) || COALESCE($6::jsonb, '{}'::jsonb),

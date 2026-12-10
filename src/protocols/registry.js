@@ -5,7 +5,8 @@ import { ZKTecoAdapter } from "./zkteco/index.js";
 import { ESSLAdapter } from "./essl/index.js";
 
 export function createProtocolRegistry() {
-  const adapters = [new ZKTecoAdapter(), new ESSLAdapter()];
+  // Check specific OEMs (eSSL) before the generic ZKTeco ADMS fallback.
+  const adapters = [new ESSLAdapter(), new ZKTecoAdapter()];
 
   return {
     adapters,

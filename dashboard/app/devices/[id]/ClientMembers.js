@@ -4,6 +4,13 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiAction, usePoll } from "@/lib/usePoll";
 
+function looksEncryptedName(u) {
+  const n = String(u?.name || "").trim();
+  if (!n || n.length < 16 || n.length % 4 !== 0) return false;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(n)) return false;
+  return u.raw_name === n;
+}
+
 export default function ClientMembers({ id, device }) {
   const router = useRouter();
   const { data, loading, reload } = usePoll(`/api/gateway/api/v1/devices/${id}/members`, 15000);
@@ -194,11 +201,20 @@ export default function ClientMembers({ id, device }) {
                     if (u.palm_count > 0) bioParts.push(`Palm ×${u.palm_count}`);
                     if (u.photo_count > 0) bioParts.push("Photo");
                     if (u.has_password) bioParts.push("PIN/Pwd");
+                    const encryptedName = looksEncryptedName(u);
+                    const displayName = u.linked_full_name || (encryptedName ? "Encrypted on device" : u.name || "—");
                     return (
                       <tr key={u.id}>
                         <td className="mono">{u.device_user_id}</td>
                         <td>
-                          <div>{u.name || "—"}</div>
+                          <div className={encryptedName && !u.linked_full_name ? "dim" : undefined} title={encryptedName ? u.name : undefined}>
+                            {displayName}
+                          </div>
+                          {encryptedName && (
+                            <div className="faint mono" style={{ fontSize: 11 }}>
+                              Device text encrypted
+                            </div>
+                          )}
                           {u.raw_meta?.TZ && (
                             <div className="faint mono" style={{ fontSize: 11 }}>
                               TZ {u.raw_meta.TZ}
@@ -229,7 +245,7 @@ export default function ClientMembers({ id, device }) {
                               className="btn btn-sm"
                               onClick={() => {
                                 setUserId(u.device_user_id);
-                                if (u.name) setFullName(u.name);
+                                if (u.name && !encryptedName) setFullName(u.name);
                               }}
                             >
                               Select PIN
