@@ -1,7 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import { apiAction, usePoll } from "@/lib/usePoll";
+import { usePoll } from "@/lib/usePoll";
 import StatusBadge from "@/components/StatusBadge";
 
 function fmt(iso) {
@@ -34,30 +33,6 @@ export default function DeviceTab({ id, kind, initialData = null }) {
     kind === "attendance" || kind === "operation-logs" ? "?limit=200" : ""
   }`;
   const { data, error, loading, reload } = usePoll(path, 15000, initialData);
-  const [pullBusy, setPullBusy] = useState(false);
-  const [pullMsg, setPullMsg] = useState(null);
-
-  async function pullAttendance() {
-    setPullBusy(true);
-    setPullMsg(null);
-    try {
-      await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
-        body: { command_type: "reset_stamps", payload: { table: "attlog" } },
-      });
-      await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
-        body: { command_type: "pull_attendance", payload: {} },
-      });
-      await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
-        body: { command_type: "check", payload: {} },
-      });
-      setPullMsg({ ok: true, text: "Queued attendance pull commands. Records will appear after the device polls." });
-      setTimeout(reload, 6000);
-    } catch (err) {
-      setPullMsg({ ok: false, text: err.message });
-    } finally {
-      setPullBusy(false);
-    }
-  }
 
   if (loading && !data) {
     return (
@@ -87,24 +62,13 @@ export default function DeviceTab({ id, kind, initialData = null }) {
           <button className="btn btn-sm" onClick={reload}>
             Refresh
           </button>
-          {kind === "attendance" && (
-            <button className="btn btn-sm btn-primary" onClick={pullAttendance} disabled={pullBusy}>
-              {pullBusy ? "Queuing…" : "Pull Check-ins"}
-            </button>
-          )}
         </div>
       </div>
       <div className="card-body tight">
-        {pullMsg && (
-          <div className={`alert ${pullMsg.ok ? "alert-ok" : "alert-error"}`} style={{ margin: 12 }}>
-            {pullMsg.text}
-          </div>
-        )}
-
         {!rows.length ? (
           <div className="empty">
             {kind === "attendance"
-              ? "No check-ins recorded yet."
+              ? "No check-ins yet. Devices push check-ins automatically over ADMS — no pull required."
               : kind === "operation-logs"
               ? "No device operation logs recorded yet."
               : "No recent device activity."}

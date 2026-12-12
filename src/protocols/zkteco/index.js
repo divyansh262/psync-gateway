@@ -5,12 +5,14 @@
 //   * Registry                 : POST /iclock/registry[.aspx]?SN=..
 //   * Push options             : POST /iclock/push[.aspx]?SN=..
 //   * Attendance               : POST /iclock/cdata[.aspx]?SN=..&table=attlog|rtlog
+//   * Attendance (alt)         : POST /iclock/edata[.aspx]?SN=..&table=ATTLOG&Stamp=..
 //   * Oper/User/Bio/Options    : POST /iclock/cdata[.aspx]?SN=..&table=operlog|user|biodata|userpic|attphoto|options|tabledata
 //   * Query responses          : POST /iclock/querydata[.aspx]?SN=..
 //   * Command poll             : GET  /iclock/getrequest[.aspx]?SN=..&INFO=..
 //   * Command results          : POST /iclock/devicecmd[.aspx]?SN=..
+//   * Realtime / time sync     : GET  /iclock/rtdata[.aspx]?SN=..&type=time
 import { BaseAdapter } from "../base/index.js";
-import { deviceLocalToUtc, parsePackedTime } from "../../utils/time.js";
+import { deviceLocalToUtc, formatInTz, parsePackedTime } from "../../utils/time.js";
 
 function parseDeviceTimestamp(raw) {
   return parsePackedTime(raw) || deviceLocalToUtc(raw, "UTC");
@@ -27,7 +29,8 @@ function normalizeCommandId(raw) {
   if (/^[0-9a-f]{32}$/i.test(s)) {
     return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`.toLowerCase();
   }
-  return s;
+  // Short CmdID (≤16 hex) is a prefix of the hyphenless UUID — callers match via prefix.
+  return s.toLowerCase();
 }
 
 function parseKvTokens(str) {
@@ -194,6 +197,8 @@ export class ZKTecoAdapter extends BaseAdapter {
         "/iclock/registry",
         "/iclock/push",
         "/iclock/querydata",
+        "/iclock/edata",
+        "/iclock/rtdata",
       ],
       capabilities: {
         setTime: true, // verify:"device"
@@ -321,33 +326,42 @@ export class ZKTecoAdapter extends BaseAdapter {
     return punches;
   }
 
-  attendanceAck(count) {
-    return `OK: ${count}`;
+  attendanceAck() {
+    // skylinebiz/adms replies plain "OK" — ZLM60 clears its AttLog buffer on
+    // any 2xx body; "OK: n" is fine too but plain OK matches the reference.
+    return "OK";
   }
 
   handshakeAck(ctx) {
     const q = ctx?.query || {};
     const serial = q.SN || q.sn || ctx?.serial;
+    const endpoint = String(ctx?.endpoint || "").toLowerCase();
+    // rtdata.aspx?type=time: device asks for server time (PUSH 2.x).
+    if (endpoint.includes("rtdata") && String(q.type || "").toLowerCase() === "time") {
+      return formatInTz(new Date(), "Asia/Kolkata");
+    }
     const isOptions = String(q.options || "").toLowerCase() === "all";
     const isPush2 = Boolean(q.pushver) || /\.aspx$/i.test(String(ctx?.endpoint || ""));
     if (serial && isOptions && isPush2) {
       const isPush24 = /^2\.[4-9]|^[3-9]\./.test(String(q.pushver || ""));
       if (isPush24) {
+        // Match skylinebiz/adms structure (LF endings, minimal block).
+        // ATTLOGStamp/OPERLOGStamp=0 forces a full resend: ZLM60 reports its
+        // own stamp as epoch when nothing has been acked, and a high server
+        // stamp (9999) can be read as "already have everything" — device then
+        // never uploads the 176 buffered punches. 0 = "I have nothing, send all".
         return [
           `GET OPTION FROM: ${String(serial).trim()}`,
           "ATTLOGStamp=0",
           "OPERLOGStamp=0",
-          "ATTPHOTOStamp=0",
-          "ErrorDelay=30",
-          "Delay=10",
+          "ErrorDelay=60",
+          "Delay=30",
           "TransTimes=00:00;14:05",
           "TransInterval=1",
-          "TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFPImag\tFACE\tUserPic\tBioPhoto",
+          "TransFlag=1111111111",
           "TimeZone=330",
           "Realtime=1",
           "Encrypt=0",
-          "ServerVer=3.0.1",
-          "PushProtVer=2.4.1",
           "",
         ].join("\n");
       }
@@ -584,22 +598,44 @@ export class ZKTecoAdapter extends BaseAdapter {
 
   buildCommandResponse(_device, commands) {
     if (!commands || !commands.length) return "OK";
-    // Strip hyphens so 32-char UUID fits inside 35-char ADMS firmware CmdID buffers.
-    return commands
-      .map((c) => `C:${String(c.id).replace(/-/g, "")}:${this.serializeCommand(c.command_type, c.command_payload)}`)
-      .join("\r\n");
+    // skylinebiz/adms sends full IDs joined with \n + trailing \n. Truncated
+    // 16-hex IDs still ack fine, but full hyphenless UUID (32 hex) is within
+    // the 35-char ADMS CmdID buffer and matches resolveId's 32-hex path.
+    return (
+      commands
+        .map((c) => {
+          const cmdId = String(c.id).replace(/-/g, "");
+          return `C:${cmdId}:${this.serializeCommand(c.command_type, c.command_payload)}`;
+        })
+        .join("\n") + "\n"
+    );
   }
 
   serializeCommand(type, payload = {}) {
     switch (type) {
+      case "raw":
+        // Diagnostic: exact wire string from the admin tool / API.
+        return String(payload.command ?? payload.cmd ?? payload.raw ?? "");
       case "read_info":
         return "INFO";
       case "pull_options":
+        if (payload.keys) return `GET OPTIONS ${payload.keys}`;
+        if (payload.key) return `GET OPTION FROM ${payload.key}`;
         return "GET OPTION";
       case "reset_stamps":
+        if (payload.option) return `SET OPTION ${payload.option}`;
+        // 0/epoch = "server has nothing" — device re-sends every row newer
+        // than epoch, i.e. its whole buffer (deduped by source_event_id).
+        // Never send 9999 here: firmware reads it as a far-future date /
+        // huge counter, treats everything as already delivered, and then
+        // stops pushing ATTLOG entirely.
         if (payload.table === "attlog") return "SET OPTION ATTLOGStamp=0";
         if (payload.table === "operlog") return "SET OPTION OPERLOGStamp=0";
         return "SET OPTION Stamp=0";
+      case "clear_logs":
+        // Wipe device attendance buffer so the next punch must be pushed fresh.
+        if (payload.table === "attlog") return "CLEAR LOG ATTLOG";
+        return "CLEAR LOG";
       case "pull_logs":
         return "LOG";
       case "check":
@@ -608,13 +644,13 @@ export class ZKTecoAdapter extends BaseAdapter {
         if (payload.mode === "tabledata") {
           return "DATA QUERY tablename=attlog,fielddesc=*,filter=*";
         }
-        if (payload.unfiltered) {
-          return "DATA QUERY ATTLOG";
-        }
-        const start = payload.startTime || "2020-01-01 00:00:00";
+        // ZLM60 accepts bare "DATA QUERY ATTLOG" (Return=0) but never uploads —
+        // StartTime/EndTime are mandatory on this firmware. Always send a range.
+        const start = payload.startTime || "1970-01-01 00:00:00";
         const end = payload.endTime || "2035-12-31 23:59:59";
-        const sep = payload.space ? " " : "\t";
-        return `DATA QUERY ATTLOG StartTime=${start}${sep}EndTime=${end}`;
+        // Official ZK wire format: space after ATTLOG, tab between StartTime and EndTime.
+        // C:<id>:DATA QUERY ATTLOG StartTime=...<HT>EndTime=...
+        return `DATA QUERY ATTLOG StartTime=${start}\tEndTime=${end}`;
       }
       case "pull_users":
         return payload.mode === "tabledata"
@@ -626,8 +662,15 @@ export class ZKTecoAdapter extends BaseAdapter {
         return "DATA QUERY tablename=userpic,fielddesc=*,filter=*";
       case "reboot":
         return "REBOOT";
-      case "set_time":
-        return "INFO"; // verify:"device"
+      case "set_time": {
+        // eSSL ZLM60 / Push 2.4: SET OPTIONS DateTime=... (Return=0).
+        // SET TIME:... returns -1002 (not supported) on this firmware.
+        // MainTime in INFO stays 1970-01-01 even when RTC is correct (quirk).
+        const tz = payload.timezone || "Asia/Kolkata";
+        const time = payload.time || formatInTz(new Date(), tz);
+        if (payload.format === "set_time") return `SET TIME:${time}`;
+        return `SET OPTIONS DateTime=${time}`;
+      }
       case "sync_users":
         return payload.deviceUserId
           ? `DATA UPDATE USERINFO PIN=${payload.deviceUserId}\tName=${payload.name || ""}\tPri=${payload.privilege ?? 0}\tPasswd=\tCard=${payload.card || ""}\tGrp=${payload.groupId || 1}`
@@ -665,12 +708,17 @@ export class ZKTecoAdapter extends BaseAdapter {
         continue;
       }
       if (lastEntry && !line.includes("\t") && line.includes("=")) {
-        const eq = line.indexOf("=");
-        const k = line.slice(0, eq).trim();
-        const v = line.slice(eq + 1).trim();
-        if (k && !/pass|secret/i.test(k)) {
-          if (!lastEntry.info) lastEntry.info = {};
-          lastEntry.info[k] = v;
+        // GET OPTIONS may return comma-separated Key=Value pairs on one line:
+        // ATTLOGStamp=0,Stamp=0,
+        for (const part of line.split(",")) {
+          const eq = part.indexOf("=");
+          if (eq <= 0) continue;
+          const k = part.slice(0, eq).trim();
+          const v = part.slice(eq + 1).trim();
+          if (k && !/pass|secret/i.test(k)) {
+            if (!lastEntry.info) lastEntry.info = {};
+            lastEntry.info[k] = v;
+          }
         }
         continue;
       }

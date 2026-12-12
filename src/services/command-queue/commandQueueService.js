@@ -54,12 +54,23 @@ export function createCommandQueueService({ commandRepo, deviceRepo, registry, c
       return { body, commands: cmds };
     },
     async acknowledge(id, result) {
-      const c = await commandRepo.acknowledge(id, result);
+      // Device may echo a short CmdID (≤16 hex). Resolve prefix → full UUID first.
+      let targetId = id;
+      if (id) {
+        const row = await commandRepo.resolveId(id);
+        if (row) targetId = row.id;
+      }
+      const c = await commandRepo.acknowledge(targetId, result);
       if (c) metrics.commandsTotal.inc({ status: "ACKNOWLEDGED" });
       return c;
     },
     async complete(id, result) {
-      const c = await commandRepo.complete(id, result);
+      let targetId = id;
+      if (id) {
+        const row = await commandRepo.resolveId(id);
+        if (row) targetId = row.id;
+      }
+      const c = await commandRepo.complete(targetId, result);
       if (c) metrics.commandsTotal.inc({ status: "COMPLETED" });
       return c;
     },

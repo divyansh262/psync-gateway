@@ -49,6 +49,25 @@ export default async function iclockRoutes(app, opts) {
     { parseAs: "string" },
     (_req, body, done) => done(null, body)
   );
+  // Catch-all: some firmware sends attlog with unusual/missing content-types.
+  app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body));
+
+  // Log every /iclock hit before routing so dropped bodies are visible.
+  app.addHook("onRequest", async (req) => {
+    if (!String(req.url).startsWith("/iclock")) return;
+    logger.info(
+      {
+        requestId: req.id,
+        method: req.method,
+        url: req.url,
+        contentType: req.headers["content-type"] || null,
+        contentLength: req.headers["content-length"] || null,
+        ua: req.headers["user-agent"] || null,
+        ip: req.ip || req.socket?.remoteAddress || null,
+      },
+      "iclock raw request"
+    );
+  });
 
   // Register a catch-all for the /iclock prefix (all methods).
   app.all("/iclock/*", async (req, reply) => {
@@ -77,9 +96,21 @@ export default async function iclockRoutes(app, opts) {
     const hs = adapter.parseHandshake({ query: req.query, headers: req.headers, body: req.body, method, url: req.url });
     if (!hs || !hs.serial) {
       metrics.protocolErrors.inc({ manufacturer: adapter.manufacturer, code: "no_serial" });
+      logger.warn({ requestId, ip, endpoint, method, query: req.query, bodyBytes: String(req.body || "").length }, "device request missing serial");
       reply.type("text/plain");
       return reply.code(400).send("ERR:NO_SERIAL");
     }
+
+    // Always log every device hit so missed attlog/edata paths are visible.
+    logger.info(
+      {
+        requestId, ip, deviceId: undefined, serial: hs.serial, method, endpoint,
+        query: req.query, contentType: req.headers["content-type"] || null,
+        bodyBytes: String(req.body || "").length,
+        bodyPreview: method === "POST" ? String(req.body || "").slice(0, 300) : undefined,
+      },
+      "device request"
+    );
 
     const device = await discovery.discover({
       serial: hs.serial, manufacturer: hs.manufacturer, model: hs.model, firmware: hs.firmware,
@@ -194,7 +225,12 @@ export default async function iclockRoutes(app, opts) {
 
     try {
       // 3. Route by endpoint / table.
-      if (method === "POST" && route === "/iclock/cdata" && (table === "attlog" || table === "rtlog")) {
+      // Attendance arrives via cdata?table=attlog|rtlog or edata?table=ATTLOG.
+      const isAttendancePost =
+        method === "POST" &&
+        (table === "attlog" || table === "rtlog") &&
+        (route === "/iclock/cdata" || route === "/iclock/edata");
+      if (isAttendancePost) {
         const rawBody = String(req.body || "");
         const punches = adapter.parseAttendance({ query: req.query, body: rawBody, endpoint });
         const summary = await attendance.ingest(device, punches);
@@ -218,8 +254,10 @@ export default async function iclockRoutes(app, opts) {
       } else if (method === "POST" && route === "/iclock/cdata" && DATA_TABLES.has(table)) {
         const rawBody = String(req.body || "");
         const res = await processDataUpload(rawBody, "cdata");
-        body = adapter.attendanceAck(table === "operlog" ? (res.savedUsers || res.totalSaved) : res.totalSaved);
-      } else if (method === "POST" && route === "/iclock/querydata") {
+        body = table === "options"
+          ? "OK"
+          : adapter.attendanceAck(table === "operlog" ? (res.savedUsers || res.totalSaved) : res.totalSaved);
+      } else if (method === "POST" && (route === "/iclock/querydata" || route === "/iclock/edata")) {
         const rawBody = String(req.body || "");
         const res = await processDataUpload(rawBody, "querydata");
         body = adapter.attendanceAck(res.totalSaved);
@@ -291,6 +329,10 @@ export default async function iclockRoutes(app, opts) {
           });
         }
         body = adapter.handshakeAck({ query: req.query, endpoint, method, serial: hs.serial });
+        logger.info(
+          { deviceId: device.id, serial: device.serial_number, method, endpoint, responsePreview: String(body).slice(0, 400) },
+          "handshake response"
+        );
         await eventRepo.record({
           deviceId: device.id, requestId, eventType: "registration", endpoint, method, sourceIp: ip,
           protocol: adapter.protocol, processingStatus: "processed",
@@ -318,6 +360,10 @@ export default async function iclockRoutes(app, opts) {
     metrics.httpRequestDuration.observe({ listener: "device", method, route: endpoint }, responseTimeMs / 1000);
 
     reply.type("text/plain");
+    // Log what we actually send back (short) so protocol issues are diagnosable.
+    if (method === "GET" || (typeof body === "string" && body.length < 500)) {
+      logger.debug?.({ requestId, endpoint, method, responsePreview: String(body).slice(0, 300) }, "device response");
+    }
     return reply.code(200).send(body);
   });
 }

@@ -16,33 +16,44 @@ function fmt(iso) {
 
 export default async function AttendancePage({ searchParams }) {
   const sp = await searchParams;
-  const view = sp.view || "unmatched";
+  const view = sp.view || "all";
 
   let rows = [];
   let error = null;
   try {
     if (view === "failed") {
       ({ attendance: rows } = await api.failedAttendance({ limit: 200 }));
-    } else {
+    } else if (view === "unmatched") {
       ({ attendance: rows } = await api.unmatched({ limit: 200 }));
+    } else {
+      ({ attendance: rows } = await api.attendanceAll({ limit: 200 }));
     }
   } catch (err) {
     error = err.message;
   }
+
+  const subtitle =
+    view === "failed"
+      ? "Check-ins that could not be synced to GymOS"
+      : view === "unmatched"
+      ? "Check-ins from device PINs not yet linked to a member"
+      : "All check-ins received from devices";
 
   return (
     <>
       <div className="page-head">
         <div>
           <h1 className="page-title">Attendance</h1>
-          <p className="page-sub">
-            {view === "failed"
-              ? "Check-ins that could not be synced to GymOS"
-              : "Check-ins from device PINs not yet linked to a member"}
-          </p>
+          <p className="page-sub">{subtitle}</p>
         </div>
         <div className="page-actions">
           <div className="segmented">
+            <Link
+              href="/attendance?view=all"
+              className={`segmented-btn${view === "all" ? " active" : ""}`}
+            >
+              All
+            </Link>
             <Link
               href="/attendance?view=unmatched"
               className={`segmented-btn${view === "unmatched" ? " active" : ""}`}
@@ -67,7 +78,9 @@ export default async function AttendancePage({ searchParams }) {
             <div className="empty">
               {view === "failed"
                 ? "No failed syncs. All check-ins are up to date."
-                : "No unmapped check-ins. Every device PIN is linked to a member."}
+                : view === "unmatched"
+                ? "No unmapped check-ins. Every device PIN is linked to a member."
+                : "No check-ins received yet. Use Pull Check-ins on the device page, or wait for a punch."}
             </div>
           ) : (
             <div className="table-wrap">
@@ -105,7 +118,7 @@ export default async function AttendancePage({ searchParams }) {
                         <StatusBadge status={view === "failed" ? a.delivery_status : a.match_status} />
                       </td>
                       <td style={{ textAlign: "right" }}>
-                        {a.device_id && (
+                        {a.device_id && view !== "all" && (
                           <Link href={`/devices/${a.device_id}?tab=members`} className="btn btn-sm">
                             Link member →
                           </Link>

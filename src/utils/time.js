@@ -52,6 +52,27 @@ export function nowIso() {
   return new Date().toISOString();
 }
 
+/** Format an instant as "YYYY-MM-DD HH:mm:ss" in an IANA timezone. */
+export function formatInTz(date = new Date(), timezone = "Asia/Kolkata") {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      hour12: false,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(date);
+    const get = (t) => parts.find((p) => p.type === t)?.value || "00";
+    const hour = get("hour") === "24" ? "00" : get("hour");
+    return `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}:${get("second")}`;
+  } catch {
+    return date.toISOString().slice(0, 19).replace("T", " ");
+  }
+}
+
 /** Parse a ZKTeco-style packed time "YYYYMMDDHHmmss". */
 export function parsePackedTime(packed) {
   if (!/^\d{14}$/.test(String(packed))) return null;

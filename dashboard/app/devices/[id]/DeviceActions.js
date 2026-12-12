@@ -43,7 +43,7 @@ export default function DeviceActions({ device }) {
           onClick={() =>
             run(
               () => apiAction(`/api/gateway/api/v1/devices/${device.id}/sync`),
-              "Full sync queued (info, users, biometrics, check-ins). Data will update after the device polls."
+              "Sync queued (info and users). Attendance is pushed by the device automatically — no pull needed."
             )
           }
         >

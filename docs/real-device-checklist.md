@@ -43,7 +43,7 @@ Use firmware as shipped; note the exact version string reported in the handshake
 These serialisations are best-effort and marked `verify:"device"` in
 `src/protocols/zkteco/index.js`:
 
-- [ ] `set_time` → currently emits `GETDEVICEINFO` placeholder; replace with the real SETTIME opcode for this firmware.
+- [x] `set_time` → emits `SET OPTIONS DateTime=YYYY-MM-DD HH:MM:SS` (Return=0 on eSSL x2008 ZLM60). `SET TIME:` returns -1002. `MainTime` in INFO stays 1970-01-01 even when RTC is correct (firmware quirk — trust OPLOG/punch timestamps).
 - [ ] `sync_users` → `UPDATEUSER` accepted (or record the real command, e.g. `C:cmd:user:` framing).
 - [ ] `delete_user` → `DELETEDATA:<pin>` removes the user on-device.
 - [ ] `disable_user` → `DISABLEUSER:<pin>` locks the user without deletion.

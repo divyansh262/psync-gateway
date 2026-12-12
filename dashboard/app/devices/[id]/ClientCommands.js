@@ -5,13 +5,13 @@ import { useRouter } from "next/navigation";
 import { apiAction, usePoll } from "@/lib/usePoll";
 import StatusBadge from "@/components/StatusBadge";
 
+// Attendance is push-only: devices upload ATTLOG to /iclock/cdata on their
+// own (ADMS). pull_attendance / reset_stamps are intentionally not offered.
 const COMMAND_TYPES = [
-  ["pull_attendance", "Pull attendance logs from device"],
   ["pull_users", "Pull enrolled users from device"],
   ["pull_biodata", "Pull biometric templates from device"],
   ["pull_userpic", "Pull user photos from device"],
   ["pull_options", "Pull device options"],
-  ["reset_stamps", "Reset attendance sync stamp"],
   ["pull_logs", "Pull all device logs (LOG)"],
   ["check", "Trigger check-in / sync"],
   ["read_info", "Read device info"],
@@ -27,7 +27,7 @@ const NEEDS_PIN = new Set(["disable_user", "enable_user", "delete_user"]);
 
 export default function ClientCommands({ id }) {
   const router = useRouter();
-  const [type, setType] = useState("pull_attendance");
+  const [type, setType] = useState("read_info");
   const [pin, setPin] = useState("");
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -44,7 +44,7 @@ export default function ClientCommands({ id }) {
       await apiAction(`/api/gateway/api/v1/devices/${id}/commands`, {
         body: { command_type: type, payload },
       });
-      setMsg({ ok: true, text: "Command queued. It will run on the device's next check-in." });
+      setMsg({ ok: true, text: "Command queued. It will run on the device's next poll." });
       setPin("");
       reload();
       router.refresh();
@@ -70,7 +70,11 @@ export default function ClientCommands({ id }) {
     }
   }
 
-  const labelFor = (t) => COMMAND_TYPES.find(([v]) => v === t)?.[1] || t;
+  // Labels for command types no longer offered (shown in history only).
+  const labelFor = (t) =>
+    COMMAND_TYPES.find(([v]) => v === t)?.[1] ||
+    { pull_attendance: "Pull attendance logs from device", reset_stamps: "Reset attendance sync stamp" }[t] ||
+    t;
 
   return (
     <div className="grid-2">

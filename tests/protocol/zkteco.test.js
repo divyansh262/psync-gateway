@@ -40,10 +40,10 @@ test("attlog ignores malformed lines", () => {
   assert.equal(punches.length, 1);
 });
 
-test("attendance ack format is OK: n", () => {
+test("attendance ack format is plain OK (skylinebiz/adms compatible)", () => {
   const reg = createProtocolRegistry();
   const a = reg.byManufacturer("ZKTeco");
-  assert.equal(a.attendanceAck(3), "OK: 3");
+  assert.equal(a.attendanceAck(3), "OK");
   assert.equal(a.handshakeAck(), "OK");
 });
 
@@ -91,9 +91,14 @@ test("handshakeAck returns ADMS GET OPTION FROM block for pushver/aspx options=a
     query: { SN: "EUF7263000673", options: "all", pushver: "2.4.1" },
   });
   assert.match(ack, /^GET OPTION FROM: EUF7263000673\n/);
+  // 0 = epoch = "I have nothing, send everything". Standard force-resend
+  // value (NzeStan, StandTech Push 2.4.1, Laravel ADMS FAQ); 9999 can be
+  // read as a far-future date and suppress uploads entirely.
   assert.match(ack, /ATTLOGStamp=0/);
-  assert.match(ack, /TransFlag=TransData AttLog/);
+  assert.match(ack, /OPERLOGStamp=0/);
+  assert.match(ack, /TransFlag=1111111111/);
   assert.match(ack, /Realtime=1/);
+  assert.match(ack, /\n/);
   assert.equal(a.handshakeAck(), "OK");
 });
 
@@ -135,20 +140,44 @@ test("serializeCommand emits real ADMS opcodes", () => {
   assert.equal(a.serializeCommand("read_info", {}), "INFO");
   assert.equal(
     a.serializeCommand("pull_attendance", {}),
-    "DATA QUERY ATTLOG StartTime=2020-01-01 00:00:00\tEndTime=2035-12-31 23:59:59"
+    "DATA QUERY ATTLOG StartTime=1970-01-01 00:00:00\tEndTime=2035-12-31 23:59:59"
+  );
+  // Bare "DATA QUERY ATTLOG" is accepted (Return=0) by ZLM60 but never uploads —
+  // StartTime/EndTime are mandatory, so unfiltered also gets a full range.
+  assert.equal(
+    a.serializeCommand("pull_attendance", { unfiltered: true }),
+    "DATA QUERY ATTLOG StartTime=1970-01-01 00:00:00\tEndTime=2035-12-31 23:59:59"
+  );
+  assert.equal(
+    a.serializeCommand("pull_attendance", { mode: "tabledata" }),
+    "DATA QUERY tablename=attlog,fielddesc=*,filter=*"
   );
   assert.equal(a.serializeCommand("pull_users", {}), "DATA QUERY USERINFO");
   assert.equal(a.serializeCommand("check", {}), "CHECK");
+  assert.equal(
+    a.serializeCommand("set_time", { time: "2026-12-11 14:30:00" }),
+    "SET OPTIONS DateTime=2026-12-11 14:30:00"
+  );
+  assert.equal(
+    a.serializeCommand("set_time", { time: "2026-12-11 14:30:00", format: "set_time" }),
+    "SET TIME:2026-12-11 14:30:00"
+  );
+  assert.match(
+    a.serializeCommand("set_time", {}),
+    /^SET OPTIONS DateTime=\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
+  );
 });
 
-test("buildCommandResponse strips hyphens and parseCommandResult restores UUID", () => {
+test("buildCommandResponse sends full hyphenless CmdID with trailing newline", () => {
   const reg = createProtocolRegistry();
   const a = reg.byManufacturer("ZKTeco");
   const id = "fe3663cc-7803-43c7-a2ad-4e3b8d9554c5";
   const framed = a.buildCommandResponse(null, [{ id, command_type: "check", command_payload: {} }]);
-  assert.equal(framed, "C:fe3663cc780343c7a2ad4e3b8d9554c5:CHECK");
-  const parsed = a.parseCommandResult({ query: {}, body: "ID=fe3663cc780343c7a2ad4e3b8d9554c5&Return=0&CMD=CHECK" });
-  assert.deepEqual(parsed, [{ id, result: "0", cmd: "CHECK" }]);
+  assert.equal(framed, "C:fe3663cc780343c7a2ad4e3b8d9554c5:CHECK\n");
+  const parsed = a.parseCommandResult({ query: {}, body: "ID=fe3663cc780343c7&Return=0&CMD=CHECK" });
+  assert.deepEqual(parsed, [{ id: "fe3663cc780343c7", result: "0", cmd: "CHECK" }]);
+  const parsedFull = a.parseCommandResult({ query: {}, body: "ID=fe3663cc780343c7a2ad4e3b8d9554c5&Return=0&CMD=CHECK" });
+  assert.equal(parsedFull[0].id, id);
 });
 
 test("parseInfo parses all 13 comma-separated fields from ZKTeco INFO", () => {
@@ -227,6 +256,16 @@ test("parseCommandResult extracts multi-line CMD=INFO hardware properties and de
     body: "USER PIN=1\tName=iw/+pLUUrv6fpejCC1diXw==\tPri=0\n",
   });
   assert.equal(encUser[0].name, "iw/+pLUUrv6fpejCC1diXw==");
+});
+
+test("handshakeAck returns server time for rtdata type=time", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const ack = a.handshakeAck({
+    endpoint: "/iclock/rtdata.aspx",
+    query: { SN: "EUF7263000673", type: "time" },
+  });
+  assert.match(ack, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 });
 
 

@@ -48,6 +48,29 @@ export function createAttendanceRepo(pool) {
       );
       return rows;
     },
+    async listRecent({ gymId, limit = 100, offset = 0 } = {}) {
+      const params = [];
+      let clause = "";
+      if (gymId) {
+        params.push(gymId);
+        clause = `WHERE a.gym_id = $${params.length}`;
+      }
+      params.push(limit, offset);
+      const { rows } = await pool.query(
+        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.member_id, a.device_user_id,
+                a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code,
+                a.match_status, a.delivery_status, a.created_at,
+                COALESCE(dm.full_name, du.name) AS member_name,
+                du.name AS device_user_name,
+                du.card AS device_user_card
+         FROM attendance_logs a
+         LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
+         LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
+         ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      return rows;
+    },
     async listUnmatched({ gymId, limit = 100, offset = 0 } = {}) {
       const params = [];
       let clause = `WHERE a.match_status = 'unmatched'`;

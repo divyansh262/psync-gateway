@@ -37,6 +37,8 @@ const commandSchema = z.object({
     "delete_user",
     "disable_user",
     "enable_user",
+    "clear_logs",
+    "raw",
   ]),
   payload: z.record(z.any()).default({}),
 });
@@ -140,6 +142,10 @@ export default async function apiRoutes(app, opts) {
     const q = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
     return { attendance: await attendanceRepo.listByDevice({ deviceId: id, ...q }) };
   });
+  app.get("/api/v1/attendance", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listRecent({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+  });
   app.get("/api/v1/attendance/unmatched", async (req) => {
     const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
     return { attendance: await attendanceRepo.listUnmatched({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
@@ -195,12 +201,12 @@ export default async function apiRoutes(app, opts) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const createdBy = req.auth?.userId || null;
     const cmds = [];
+    // Attendance is never pulled: ADMS devices push ATTLOG to
+    // POST /iclock/cdata?table=attlog on their own. Sync only bootstraps
+    // static device data (info, users, logs).
     for (const [commandType, payload] of [
       ["read_info", {}],
-      ["reset_stamps", { table: "attlog" }],
-      ["reset_stamps", {}],
       ["pull_users", {}],
-      ["pull_attendance", {}],
       ["pull_logs", {}],
       ["check", {}],
     ]) {

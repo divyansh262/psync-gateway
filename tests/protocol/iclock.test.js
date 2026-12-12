@@ -64,7 +64,7 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     payload: "101\t2026-12-09 19:30:00\t0\t1\t\n",
   });
   assert.equal(att.statusCode, 200);
-  assert.equal(att.body, "OK: 1");
+  assert.equal(att.body, "OK");
   assert.equal(calls.ingested.length, 1);
   assert.equal(calls.ingested[0][0].deviceUserId, "101");
 
@@ -98,7 +98,7 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     ].join("\n"),
   });
   assert.equal(oper.statusCode, 200);
-  assert.equal(oper.body, "OK: 1");
+  assert.equal(oper.body, "OK");
   assert.equal(calls.users.length, 1);
   assert.equal(calls.users[0].name, "Member One");
   assert.equal(calls.biometrics.length, 1);
@@ -112,6 +112,25 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     payload: "1\t2026-12-10 10:15:00\t0\t1\t\n",
   });
   assert.equal(qd.statusCode, 200);
-  assert.equal(qd.body, "OK: 1");
+  assert.equal(qd.body, "OK");
   assert.equal(calls.ingested.length, 2);
+
+  const ed = await app.inject({
+    method: "POST",
+    url: "/iclock/edata.aspx?SN=EUF7263000673&table=ATTLOG&Stamp=9999",
+    headers: { "content-type": "text/plain" },
+    payload: "2\t2026-12-11 08:00:00\t0\t15\t\n",
+  });
+  assert.equal(ed.statusCode, 200);
+  assert.equal(ed.body, "OK");
+  assert.equal(calls.ingested.length, 3);
+  assert.equal(calls.ingested[2][0].deviceUserId, "2");
+  assert.equal(calls.ingested[2][0].verifyMethod, "face");
+
+  const rt = await app.inject({
+    method: "GET",
+    url: "/iclock/rtdata.aspx?SN=EUF7263000673&type=time",
+  });
+  assert.equal(rt.statusCode, 200);
+  assert.match(rt.body, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 });
