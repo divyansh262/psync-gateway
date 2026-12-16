@@ -157,7 +157,7 @@ export default async function DeviceDetailPage({ params, searchParams }) {
 
       {tab === "overview" && <OverviewTab device={device} health={health} stats={stats} />}
       {(tab === "heartbeats" || tab === "attendance" || tab === "operation-logs") && (
-        <DeviceTab id={id} kind={tab} initialData={tabData} />
+        <DeviceTab id={id} kind={tab} timezone={device.timezone} initialData={tabData} />
       )}
       {tab === "commands" && <ClientCommands id={id} />}
       {tab === "members" && <ClientMembers id={id} device={device} />}

@@ -241,6 +241,8 @@ export function createAttendanceService({
             continue;
           }
 
+          await deviceRepo.markAttendance(device.id);
+
           if (matchStatus === "matched") {
             summary.stored++;
             metrics.attendanceProcessed.inc({ result: "stored" });
@@ -256,7 +258,6 @@ export function createAttendanceService({
               workCode: p.workcode,
             });
             await enqueueForward(forwardPayload);
-            await deviceRepo.markAttendance(device.id);
             await telemetryRepo.record(device.id, "attendance", { deviceUserId: p.deviceUserId, at: punchedAt.toISOString() }, "gateway");
           } else {
             summary.unmatched++;

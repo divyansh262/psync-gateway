@@ -142,17 +142,21 @@ export default async function apiRoutes(app, opts) {
     const q = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
     return { attendance: await attendanceRepo.listByDevice({ deviceId: id, ...q }) };
   });
+  app.get("/api/v1/attendance/summary", async (req) => {
+    const q = z.object({ gym_id: z.string().uuid().optional(), device_id: z.string().uuid().optional() }).parse(req.query);
+    return { summary: await attendanceRepo.summary({ gymId: q.gym_id, deviceId: q.device_id }) };
+  });
   app.get("/api/v1/attendance", async (req) => {
-    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
-    return { attendance: await attendanceRepo.listRecent({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+    const q = z.object({ gym_id: z.string().uuid().optional(), device_id: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listRecent({ gymId: q.gym_id, deviceId: q.device_id, limit: q.limit, offset: q.offset }) };
   });
   app.get("/api/v1/attendance/unmatched", async (req) => {
-    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
-    return { attendance: await attendanceRepo.listUnmatched({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+    const q = z.object({ gym_id: z.string().uuid().optional(), device_id: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listUnmatched({ gymId: q.gym_id, deviceId: q.device_id, limit: q.limit, offset: q.offset }) };
   });
   app.get("/api/v1/attendance/failed", async (req) => {
-    const q = z.object({ gym_id: z.string().uuid().optional(), limit: z.coerce.number().int().default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
-    return { attendance: await attendanceRepo.listFailed({ gymId: q.gym_id, limit: q.limit, offset: q.offset }) };
+    const q = z.object({ gym_id: z.string().uuid().optional(), device_id: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
+    return { attendance: await attendanceRepo.listFailed({ gymId: q.gym_id, deviceId: q.device_id, limit: q.limit, offset: q.offset }) };
   });
 
   // ---- Enrolled users, biometrics, operation logs & photos reported by device ----
@@ -201,13 +205,29 @@ export default async function apiRoutes(app, opts) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const createdBy = req.auth?.userId || null;
     const cmds = [];
-    // Attendance is never pulled: ADMS devices push ATTLOG to
-    // POST /iclock/cdata?table=attlog on their own. Sync only bootstraps
-    // static device data (info, users, logs).
+    // ADMS devices push new ATTLOG on their own, while DATA QUERY USERINFO /
+    // INFO / CHECK bootstrap device metadata and enrolled users.
     for (const [commandType, payload] of [
       ["read_info", {}],
       ["pull_users", {}],
       ["pull_logs", {}],
+      ["check", {}],
+    ]) {
+      cmds.push(await commandService.enqueue({ deviceId: id, commandType, payload, createdBy }));
+    }
+    return { commands: cmds };
+  });
+  app.post("/api/v1/devices/:id/pull-attendance", async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const q = z.object({ start_time: z.string().optional(), end_time: z.string().optional() }).parse(req.body || {});
+    const createdBy = req.auth?.userId || null;
+    const cmds = [];
+    const pullPayload = {};
+    if (q.start_time) pullPayload.startTime = q.start_time;
+    if (q.end_time) pullPayload.endTime = q.end_time;
+    for (const [commandType, payload] of [
+      ["reset_stamps", { table: "attlog" }],
+      ["pull_attendance", pullPayload],
       ["check", {}],
     ]) {
       cmds.push(await commandService.enqueue({ deviceId: id, commandType, payload, createdBy }));

@@ -27,6 +27,7 @@ const DATA_TABLES = new Set([
   "attphoto",
   "options",
   "tabledata",
+  "transaction",
 ]);
 
 function extractOperlog(adapter, ctx) {
@@ -225,10 +226,10 @@ export default async function iclockRoutes(app, opts) {
 
     try {
       // 3. Route by endpoint / table.
-      // Attendance arrives via cdata?table=attlog|rtlog or edata?table=ATTLOG.
+      // Attendance arrives via cdata?table=attlog|rtlog|transaction or edata?table=ATTLOG.
       const isAttendancePost =
         method === "POST" &&
-        (table === "attlog" || table === "rtlog") &&
+        (table === "attlog" || table === "rtlog" || table === "transaction") &&
         (route === "/iclock/cdata" || route === "/iclock/edata");
       if (isAttendancePost) {
         const rawBody = String(req.body || "");
@@ -323,6 +324,9 @@ export default async function iclockRoutes(app, opts) {
           { deviceId: device.id, serial: device.serial_number, method, endpoint, query: hs.raw?.query || req.query, bodyBytes: rawBody.length },
           "device registration/handshake"
         );
+        if (route === "/iclock/registry" && rawBody.trim()) {
+          await processDataUpload(rawBody, "registry");
+        }
         if (hs.raw?.query && typeof deviceRepo.updateInfo === "function") {
           await deviceRepo.updateInfo(device.id, {
             deviceInfo: { handshakeQuery: hs.raw.query },

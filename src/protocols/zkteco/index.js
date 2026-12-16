@@ -12,7 +12,7 @@
 //   * Command results          : POST /iclock/devicecmd[.aspx]?SN=..
 //   * Realtime / time sync     : GET  /iclock/rtdata[.aspx]?SN=..&type=time
 import { BaseAdapter } from "../base/index.js";
-import { deviceLocalToUtc, formatInTz, parsePackedTime } from "../../utils/time.js";
+import { deviceLocalToUtc, formatInTz, formatZkTimeSecond, parsePackedTime } from "../../utils/time.js";
 
 function parseDeviceTimestamp(raw) {
   return parsePackedTime(raw) || deviceLocalToUtc(raw, "UTC");
@@ -110,10 +110,14 @@ const VERIFY_METHODS = {
   9: "other",
   10: "password_palm",
   11: "face",
+  12: "card_fingerprint_password",
+  13: "pin_fingerprint_password",
+  14: "fingerprint_card",
   15: "face",
   16: "face_card",
   17: "face_password",
   18: "face_fingerprint",
+  19: "palm",
   20: "face",
   21: "face",
   22: "face",
@@ -206,6 +210,7 @@ export class ZKTecoAdapter extends BaseAdapter {
         syncUsers: true, // verify:"device"
         deleteUser: true, // verify:"device"
         disableUser: true, // verify:"device"
+        enableUser: true, // verify:"device"
         enrollFingerprint: false,
         enrollFace: false,
       },
@@ -250,29 +255,33 @@ export class ZKTecoAdapter extends BaseAdapter {
     const table = String(q.table || q.tablename || q.type || "").toLowerCase();
     const endpoint = String(ctx.endpoint || "").toLowerCase();
     const isQueryData = endpoint.includes("querydata");
+    const isEdata = endpoint.includes("edata");
     const body = ctx.body || "";
     const punches = [];
-    const allowedTables = new Set(["attlog", "rtlog", "operlog", "tabledata"]);
-    if (!isQueryData && !allowedTables.has(table)) {
+    const allowedTables = new Set(["attlog", "rtlog", "operlog", "tabledata", "transaction"]);
+    if (!isQueryData && !(isEdata && !table) && !allowedTables.has(table)) {
       return punches;
     }
 
     const lines = String(body).split(/\r?\n/);
     for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
       // Skip non-attendance records when shared tables (operlog/tabledata/querydata) carry mixed records.
-      if (/^(?:(?:DATA\s+)?(?:USER(?:INFO)?|FP|FACE|BIODATA|TEMPLATEV\d+|USERPIC|BIOPHOTO|ATTPHOTO)|OPLOG\s)/i.test(line)) {
+      if (/^(?:(?:DATA\s+)?(?:USER(?:INFO)?|FP|FACE|BIODATA|TEMPLATEV\d+|USERPIC|BIOPHOTO|ATTPHOTO)|OPLOG\s)/i.test(trimmed)) {
         continue;
       }
+      const line = trimmed.replace(/^(?:DATA\s+)?(?:ATTLOG|RTLOG|TRANSACTION)\s+/i, "");
 
-      // Key-value attendance format (rtlog / tabledata / querydata):
+      // Key-value attendance format (rtlog / tabledata / transaction / querydata):
       // e.g. Pin=101\tVerifyTime=2026-12-10 10:00:00\tStatus=0\tVerify=1\tWorkCode=0
-      if (line.includes("=") && /\b(?:pin|verifytime|time|inoutstatus)\s*=/i.test(line)) {
+      if (line.includes("=") && /\b(?:pin|userid|verifytime|time|time_second|inoutstatus|inoutstate)\s*=/i.test(line)) {
         const kv = parseKvTokens(line);
         const deviceUserId = pickCi(kv, ["PIN", "Pin", "pin", "UserID"]);
-        const timeRaw = pickCi(kv, ["VerifyTime", "Time", "time", "AttTime", "CheckTime"]);
-        const status = pickCi(kv, ["Status", "InOutStatus", "inoutstatus", "State"]);
+        const rawTimeField = pickCi(kv, ["VerifyTime", "Time", "time", "AttTime", "CheckTime"]);
+        const timeSecondRaw = pickCi(kv, ["Time_second", "time_second"]);
+        const timeRaw = rawTimeField || formatZkTimeSecond(timeSecondRaw);
+        const status = pickCi(kv, ["Status", "InOutStatus", "inoutstatus", "InOutState", "inoutstate", "State"]);
         const verify = pickCi(kv, ["Verify", "VerifyType", "verifytype", "Verified"]);
         const workcode = pickCi(kv, ["WorkCode", "workcode"]);
         const packed = parseDeviceTimestamp(timeRaw);
@@ -286,7 +295,7 @@ export class ZKTecoAdapter extends BaseAdapter {
           status,
           punchState: PUNCH_STATES[status] || (status !== "" ? `state_${status}` : null),
           workcode,
-          sourceTable: table || "querydata",
+          sourceTable: table || (isQueryData ? "querydata" : "attlog"),
           rawMeta: kv,
         });
         continue;
@@ -294,7 +303,7 @@ export class ZKTecoAdapter extends BaseAdapter {
 
       // Standard positional tab-separated ATTLOG format:
       // PIN \t Time \t Status \t Verify [\t WorkCode [\t Reserved1 [\t Reserved2 ...]]]
-      const cols = rawLine.split("\t");
+      const cols = line.split("\t");
       if (cols.length < 2) continue;
       const deviceUserId = (cols[0] || "").trim();
       const timeRaw = (cols[1] || "").trim();
@@ -319,7 +328,7 @@ export class ZKTecoAdapter extends BaseAdapter {
         status,
         punchState: PUNCH_STATES[status] || (status !== "" ? `state_${status}` : null),
         workcode,
-        sourceTable: table || "querydata",
+        sourceTable: table || (isQueryData ? "querydata" : "attlog"),
         rawMeta,
       });
     }
@@ -340,20 +349,42 @@ export class ZKTecoAdapter extends BaseAdapter {
     if (endpoint.includes("rtdata") && String(q.type || "").toLowerCase() === "time") {
       return formatInTz(new Date(), "Asia/Kolkata");
     }
+    // PUSH 3.x / ZAM / modern ADMS registry + push negotiation.
+    if (endpoint.includes("/iclock/registry") && serial) {
+      const code = ctx?.registryCode || "1234567890";
+      return `RegistryCode=${code}\n`;
+    }
+    if (endpoint.includes("/iclock/push") && serial) {
+      const sessionId = ctx?.sessionId || "30BFB04B2C8AE305";
+      return [
+        "ServerVersion=3.0.1",
+        "ServerName=ADMS",
+        "PushVersion=2.4.1",
+        "ErrorDelay=30",
+        "RequestDelay=10",
+        "TransTimes=00:00;14:05",
+        "TransInterval=1",
+        "TransTables=User\tTransaction",
+        "Realtime=1",
+        `SessionID=${sessionId}`,
+        "",
+      ].join("\n");
+    }
     const isOptions = String(q.options || "").toLowerCase() === "all";
-    const isPush2 = Boolean(q.pushver) || /\.aspx$/i.test(String(ctx?.endpoint || ""));
-    if (serial && isOptions && isPush2) {
-      const isPush24 = /^2\.[4-9]|^[3-9]\./.test(String(q.pushver || ""));
+    const isAspx = /\.aspx$/i.test(String(ctx?.endpoint || ""));
+    if (serial && isOptions) {
+      const isPush24 = /^2\.[4-9]|^[3-9]\./.test(String(q.pushver || "")) || (!q.pushver && isAspx);
       if (isPush24) {
         // Match skylinebiz/adms structure (LF endings, minimal block).
         // ATTLOGStamp/OPERLOGStamp=0 forces a full resend: ZLM60 reports its
         // own stamp as epoch when nothing has been acked, and a high server
         // stamp (9999) can be read as "already have everything" — device then
-        // never uploads the 176 buffered punches. 0 = "I have nothing, send all".
+        // never uploads buffered punches. 0 = "I have nothing, send all".
         return [
           `GET OPTION FROM: ${String(serial).trim()}`,
           "ATTLOGStamp=0",
           "OPERLOGStamp=0",
+          "ATTPHOTOStamp=0",
           "ErrorDelay=60",
           "Delay=30",
           "TransTimes=00:00;14:05",
@@ -398,8 +429,8 @@ export class ZKTecoAdapter extends BaseAdapter {
     const body = String(ctx?.body || "");
     if (!body.trim()) return { users, biometrics, operationLogs, attPhotos, deviceOptions };
 
-    // Dedicated options payload (table=options).
-    if (table === "options") {
+    // Dedicated options or registry metadata payload (table=options or /iclock/registry).
+    if (table === "options" || endpoint.includes("/iclock/registry")) {
       for (const rawLine of body.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line) continue;
@@ -679,6 +710,8 @@ export class ZKTecoAdapter extends BaseAdapter {
         return `DATA DELETE USERINFO PIN=${payload.deviceUserId || ""}`;
       case "disable_user":
         return `DISABLEUSER:${payload.deviceUserId || ""}`;
+      case "enable_user":
+        return `ENABLEUSER:${payload.deviceUserId || ""}`;
       default:
         return String(type).toUpperCase();
     }

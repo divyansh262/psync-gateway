@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { api, countByStatus } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
 import StatCard from "@/components/StatCard";
 import StatusBadge from "@/components/StatusBadge";
 
@@ -20,17 +21,28 @@ export default async function OverviewPage() {
   let discovered = [];
   let alerts = [];
   let unmatched = [];
+  let recentAttendance = [];
+  let attendanceSummary = null;
   let error = null;
 
   try {
-    [ready, { devices }, { devices: discovered }, { alerts }, { attendance: unmatched }] =
-      await Promise.all([
-        api.ready(),
-        api.devices({ limit: 500 }),
-        api.discovered({ limit: 100 }),
-        api.alerts({ status: "open" }),
-        api.unmatched({ limit: 100 }),
-      ]);
+    [
+      ready,
+      { devices },
+      { devices: discovered },
+      { alerts },
+      { attendance: unmatched },
+      { attendance: recentAttendance },
+      { summary: attendanceSummary },
+    ] = await Promise.all([
+      api.ready(),
+      api.devices({ limit: 500 }),
+      api.discovered({ limit: 100 }),
+      api.alerts({ status: "open" }),
+      api.unmatched({ limit: 100 }),
+      api.attendanceAll({ limit: 15 }),
+      api.attendanceSummary(),
+    ]);
   } catch (err) {
     error = err.message;
   }
@@ -105,10 +117,10 @@ export default async function OverviewPage() {
           tone={openAlerts > 0 ? "warn" : "default"}
         />
         <StatCard
-          label="Unmapped Check-ins"
-          value={unmatched.length}
-          hint={unmatched.length > 0 ? "link PIN to member" : "all matched"}
-          tone={unmatched.length > 0 ? "warn" : "default"}
+          label="Check-ins Today"
+          value={attendanceSummary?.today ?? 0}
+          hint={`${attendanceSummary?.total ?? 0} total · ${unmatched.length} unmapped`}
+          tone={(attendanceSummary?.today || 0) > 0 ? "ok" : unmatched.length > 0 ? "warn" : "default"}
         />
       </div>
 
@@ -191,6 +203,67 @@ export default async function OverviewPage() {
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 16 }}>
+        <div className="card-head">
+          <h2 className="card-title">Recent Attendance Logs</h2>
+          <Link href="/attendance" className="card-meta" style={{ color: "var(--accent-text)" }}>
+            View all →
+          </Link>
+        </div>
+        <div className="card-body tight">
+          {recentAttendance.length === 0 ? (
+            <div className="empty">
+              No attendance logs received yet. Punch on an ADMS-connected device or use Pull Attendance on a device page.
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Device</th>
+                    <th>PIN</th>
+                    <th>Name</th>
+                    <th>Method</th>
+                    <th>Match</th>
+                    <th>Sync</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentAttendance.map((a) => (
+                    <tr key={a.id}>
+                      <td className="timeline-time">
+                        {formatDateTime(a.punched_at, a.device_timezone || "Asia/Kolkata")}
+                      </td>
+                      <td>
+                        {a.device_id ? (
+                          <Link href={`/devices/${a.device_id}`} className="row-link mono">
+                            {a.device_name || a.device_serial || `${a.device_id.slice(0, 8)}…`}
+                          </Link>
+                        ) : (
+                          <span className="mono dim">{a.device_serial || "—"}</span>
+                        )}
+                      </td>
+                      <td className="mono">{a.device_user_id || "—"}</td>
+                      <td>{a.member_name || a.device_user_name || "—"}</td>
+                      <td className="dim">
+                        {[a.punch_state?.replace(/_/g, " "), a.verify_method].filter(Boolean).join(" · ") || "—"}
+                      </td>
+                      <td>
+                        <StatusBadge status={a.match_status} />
+                      </td>
+                      <td>
+                        <StatusBadge status={a.delivery_status || "pending"} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
     </>

@@ -133,4 +133,32 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
   });
   assert.equal(rt.statusCode, 200);
   assert.match(rt.body, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+
+  const regRes = await app.inject({
+    method: "POST",
+    url: "/iclock/registry?SN=EUF7263000673",
+    headers: { "content-type": "text/plain" },
+    payload: "~DeviceName=x 2008,IPAddress=192.168.1.31",
+  });
+  assert.equal(regRes.statusCode, 200);
+  assert.match(regRes.body, /^RegistryCode=/);
+  assert.ok(calls.telemetry.some((t) => t.type === "device_options"));
+
+  const pushRes = await app.inject({
+    method: "POST",
+    url: "/iclock/push?SN=EUF7263000673",
+  });
+  assert.equal(pushRes.statusCode, 200);
+  assert.match(pushRes.body, /ServerVersion=3\.0\.1/);
+
+  const txRes = await app.inject({
+    method: "POST",
+    url: "/iclock/cdata?SN=EUF7263000673&table=transaction",
+    headers: { "content-type": "text/plain" },
+    payload: "Pin=99\tVerified=1\tInOutState=0\tTime_second=2026-12-16 12:00:00\n",
+  });
+  assert.equal(txRes.statusCode, 200);
+  assert.equal(txRes.body, "OK");
+  assert.equal(calls.ingested.length, 4);
+  assert.equal(calls.ingested[3][0].deviceUserId, "99");
 });

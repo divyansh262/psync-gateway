@@ -268,6 +268,58 @@ test("handshakeAck returns server time for rtdata type=time", () => {
   assert.match(ack, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 });
 
+test("handshakeAck handles options=all without pushver, /iclock/registry, and /iclock/push", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+
+  const plainOpts = a.handshakeAck({
+    endpoint: "/iclock/cdata",
+    query: { SN: "EUF7263000673", options: "all" },
+  });
+  assert.match(plainOpts, /^GET OPTION FROM: EUF7263000673\n/);
+  assert.match(plainOpts, /Stamp=0/);
+
+  const regAck = a.handshakeAck({
+    endpoint: "/iclock/registry",
+    query: { SN: "EUF7263000673" },
+  });
+  assert.match(regAck, /^RegistryCode=/);
+
+  const pushAck = a.handshakeAck({
+    endpoint: "/iclock/push",
+    query: { SN: "EUF7263000673" },
+  });
+  assert.match(pushAck, /ServerVersion=3\.0\.1/);
+  assert.match(pushAck, /TransTables=User\tTransaction/);
+});
+
+test("parseAttendance supports SDK transaction table and ATTLOG prefix", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  const punches = a.parseAttendance({
+    endpoint: "/iclock/cdata",
+    query: { table: "transaction" },
+    body: [
+      "Pin=42\tVerified=1\tInOutState=0\tTime_second=2026-12-16 11:20:00\tCardno=9988",
+      "ATTLOG 43\t2026-12-16 11:25:00\t1\t15",
+    ].join("\n"),
+  });
+  assert.equal(punches.length, 2);
+  assert.equal(punches[0].deviceUserId, "42");
+  assert.equal(punches[0].verifyMethod, "fingerprint");
+  assert.equal(punches[0].punchState, "check_in");
+  assert.equal(punches[1].deviceUserId, "43");
+  assert.equal(punches[1].verifyMethod, "face");
+  assert.equal(punches[1].punchState, "check_out");
+});
+
+test("serializeCommand supports enable_user", () => {
+  const reg = createProtocolRegistry();
+  const a = reg.byManufacturer("ZKTeco");
+  assert.equal(a.capabilities.enableUser, true);
+  assert.equal(a.serializeCommand("enable_user", { deviceUserId: "101" }), "ENABLEUSER:101");
+});
+
 
 
 

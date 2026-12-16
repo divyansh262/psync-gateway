@@ -35,35 +35,73 @@ export function createAttendanceRepo(pool) {
         `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.member_id, a.device_user_id,
                 a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code, a.raw_meta,
                 a.source_event_id, a.match_status, a.delivery_status, a.created_at,
+                d.device_name,
+                d.timezone AS device_timezone,
                 COALESCE(dm.full_name, du.name) AS member_name,
                 dm.full_name AS linked_member_name,
                 dm.member_code AS member_code,
                 du.name AS device_user_name,
                 du.card AS device_user_card
          FROM attendance_logs a
+         LEFT JOIN devices d ON d.id = a.device_id
          LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
          LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
-         WHERE a.device_id=$1 ORDER BY a.punched_at DESC LIMIT $2 OFFSET $3`,
+         WHERE a.device_id=$1 ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $2 OFFSET $3`,
         [deviceId, limit, offset]
       );
       return rows;
     },
-    async listRecent({ gymId, limit = 100, offset = 0 } = {}) {
+    async listRecent({ gymId, deviceId, limit = 100, offset = 0 } = {}) {
       const params = [];
-      let clause = "";
+      const where = [];
       if (gymId) {
         params.push(gymId);
-        clause = `WHERE a.gym_id = $${params.length}`;
+        where.push(`a.gym_id = $${params.length}`);
       }
+      if (deviceId) {
+        params.push(deviceId);
+        where.push(`a.device_id = $${params.length}`);
+      }
+      const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      params.push(limit, offset);
+      const { rows } = await pool.query(
+        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.member_id, a.device_user_id,
+                a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code, a.raw_meta,
+                a.match_status, a.delivery_status, a.created_at,
+                d.device_name,
+                d.timezone AS device_timezone,
+                COALESCE(dm.full_name, du.name) AS member_name,
+                dm.full_name AS linked_member_name,
+                dm.member_code AS member_code,
+                du.name AS device_user_name,
+                du.card AS device_user_card
+         FROM attendance_logs a
+         LEFT JOIN devices d ON d.id = a.device_id
+         LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
+         LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
+         ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      return rows;
+    },
+    async listUnmatched({ gymId, deviceId, limit = 100, offset = 0 } = {}) {
+      const params = [];
+      const where = ["a.match_status = 'unmatched'"];
+      if (gymId) { params.push(gymId); where.push(`a.gym_id = $${params.length}`); }
+      if (deviceId) { params.push(deviceId); where.push(`a.device_id = $${params.length}`); }
+      const clause = `WHERE ${where.join(" AND ")}`;
       params.push(limit, offset);
       const { rows } = await pool.query(
         `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.member_id, a.device_user_id,
                 a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code,
                 a.match_status, a.delivery_status, a.created_at,
+                d.device_name,
+                d.timezone AS device_timezone,
                 COALESCE(dm.full_name, du.name) AS member_name,
                 du.name AS device_user_name,
                 du.card AS device_user_card
          FROM attendance_logs a
+         LEFT JOIN devices d ON d.id = a.device_id
          LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
          LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
          ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -71,43 +109,51 @@ export function createAttendanceRepo(pool) {
       );
       return rows;
     },
-    async listUnmatched({ gymId, limit = 100, offset = 0 } = {}) {
+    async listFailed({ gymId, deviceId, limit = 100, offset = 0 } = {}) {
       const params = [];
-      let clause = `WHERE a.match_status = 'unmatched'`;
-      if (gymId) { params.push(gymId); clause += ` AND a.gym_id = $${params.length}`; }
+      const where = ["a.delivery_status = 'failed'"];
+      if (gymId) { params.push(gymId); where.push(`a.gym_id = $${params.length}`); }
+      if (deviceId) { params.push(deviceId); where.push(`a.device_id = $${params.length}`); }
+      const clause = `WHERE ${where.join(" AND ")}`;
       params.push(limit, offset);
       const { rows } = await pool.query(
-        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.device_user_id,
-                a.punched_at, a.verify_method, a.punch_state, a.punch_status_code, a.work_code,
-                a.match_status, a.created_at,
-                COALESCE(dm.full_name, du.name) AS member_name,
-                du.name AS device_user_name,
-                du.card AS device_user_card
-         FROM attendance_logs a
-         LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
-         LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
-         ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
-        params
-      );
-      return rows;
-    },
-    async listFailed({ gymId, limit = 100, offset = 0 } = {}) {
-      const params = [];
-      let clause = `WHERE a.delivery_status = 'failed'`;
-      if (gymId) { params.push(gymId); clause += ` AND a.gym_id = $${params.length}`; }
-      params.push(limit, offset);
-      const { rows } = await pool.query(
-        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.device_user_id,
-                a.punched_at, a.verify_method, a.punch_state, a.delivery_status, a.created_at,
+        `SELECT a.id, a.gym_id, a.branch_id, a.device_id, a.device_serial, a.member_id, a.device_user_id,
+                a.punched_at, a.verify_method, a.punch_state, a.match_status, a.delivery_status, a.created_at,
+                d.device_name,
+                d.timezone AS device_timezone,
                 COALESCE(dm.full_name, du.name) AS member_name,
                 du.name AS device_user_name
          FROM attendance_logs a
+         LEFT JOIN devices d ON d.id = a.device_id
          LEFT JOIN device_members dm ON dm.device_id = a.device_id AND dm.device_user_id = a.device_user_id
          LEFT JOIN device_users du ON du.device_id = a.device_id AND du.device_user_id = a.device_user_id
          ${clause} ORDER BY a.punched_at DESC, a.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
       );
       return rows;
+    },
+    async summary({ gymId, deviceId } = {}) {
+      const params = [];
+      const where = [];
+      if (gymId) { params.push(gymId); where.push(`gym_id = $${params.length}`); }
+      if (deviceId) { params.push(deviceId); where.push(`device_id = $${params.length}`); }
+      const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const { rows } = await pool.query(
+        `SELECT
+           count(*)::int AS total,
+           count(*) FILTER (
+             WHERE punched_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
+           )::int AS today,
+           count(*) FILTER (WHERE match_status='matched')::int AS matched,
+           count(*) FILTER (WHERE match_status='unmatched')::int AS unmatched,
+           count(*) FILTER (WHERE delivery_status='pending')::int AS pending,
+           count(*) FILTER (WHERE delivery_status='delivered')::int AS delivered,
+           count(*) FILTER (WHERE delivery_status='failed')::int AS failed,
+           max(punched_at) AS last_punch
+         FROM attendance_logs ${clause}`,
+        params
+      );
+      return rows[0];
     },
     async statsByDevice(deviceId) {
       const { rows } = await pool.query(

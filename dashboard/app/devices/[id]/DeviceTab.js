@@ -1,18 +1,9 @@
 "use client";
 
-import { usePoll } from "@/lib/usePoll";
+import { useState } from "react";
+import { apiAction, usePoll } from "@/lib/usePoll";
+import { formatDateTime } from "@/lib/format";
 import StatusBadge from "@/components/StatusBadge";
-
-function fmt(iso) {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
 
 function friendlyEndpoint(ep) {
   if (!ep) return "Ping";
@@ -20,6 +11,9 @@ function friendlyEndpoint(ep) {
   if (ep.includes("getrequest")) return "Command check";
   if (ep.includes("devicecmd")) return "Command result";
   if (ep.includes("querydata")) return "Query response";
+  if (ep.includes("registry")) return "Registry";
+  if (ep.includes("push")) return "Push config";
+  if (ep.includes("edata")) return "Attendance upload";
   return ep;
 }
 
@@ -28,11 +22,30 @@ function friendlyState(state) {
   return state.replace(/_/g, " ");
 }
 
-export default function DeviceTab({ id, kind, initialData = null }) {
+export default function DeviceTab({ id, kind, timezone = "Asia/Kolkata", initialData = null }) {
   const path = `/api/gateway/api/v1/devices/${id}/${kind}${
     kind === "attendance" || kind === "operation-logs" ? "?limit=200" : ""
   }`;
   const { data, error, loading, reload } = usePoll(path, 15000, initialData);
+  const [pullBusy, setPullBusy] = useState(false);
+  const [pullMsg, setPullMsg] = useState(null);
+
+  async function pullAttendance() {
+    setPullBusy(true);
+    setPullMsg(null);
+    try {
+      await apiAction(`/api/gateway/api/v1/devices/${id}/pull-attendance`, { body: {} });
+      setPullMsg({
+        ok: true,
+        text: "Queued ADMS attendance pull (reset stamp + DATA QUERY ATTLOG + CHECK). Logs will appear after the device's next poll.",
+      });
+      setTimeout(reload, 6000);
+    } catch (err) {
+      setPullMsg({ ok: false, text: err.message });
+    } finally {
+      setPullBusy(false);
+    }
+  }
 
   if (loading && !data) {
     return (
@@ -62,13 +75,23 @@ export default function DeviceTab({ id, kind, initialData = null }) {
           <button className="btn btn-sm" onClick={reload}>
             Refresh
           </button>
+          {kind === "attendance" && (
+            <button className="btn btn-sm btn-primary" onClick={pullAttendance} disabled={pullBusy}>
+              {pullBusy ? "Queuing…" : "Pull Attendance"}
+            </button>
+          )}
         </div>
       </div>
       <div className="card-body tight">
+        {pullMsg && (
+          <div className={`alert ${pullMsg.ok ? "alert-ok" : "alert-error"}`} style={{ margin: 12 }}>
+            {pullMsg.text}
+          </div>
+        )}
         {!rows.length ? (
           <div className="empty">
             {kind === "attendance"
-              ? "No check-ins yet. Devices push check-ins automatically over ADMS — no pull required."
+              ? "No check-ins yet. Devices push check-ins automatically over ADMS, or click Pull Attendance to fetch buffered logs."
               : kind === "operation-logs"
               ? "No device operation logs recorded yet."
               : "No recent device activity."}
@@ -79,7 +102,7 @@ export default function DeviceTab({ id, kind, initialData = null }) {
               <div className="timeline">
                 {rows.map((h, i) => (
                   <div className="timeline-item" key={i}>
-                    <span className="timeline-time">{fmt(h.received_at)}</span>
+                    <span className="timeline-time">{formatDateTime(h.received_at, timezone)}</span>
                     <span className="timeline-main">
                       <span>{friendlyEndpoint(h.endpoint)}</span>
                       {h.source_ip && (
@@ -116,7 +139,9 @@ export default function DeviceTab({ id, kind, initialData = null }) {
                   <tbody>
                     {rows.map((a) => (
                       <tr key={a.id}>
-                        <td className="timeline-time">{fmt(a.punched_at)}</td>
+                        <td className="timeline-time">
+                          {formatDateTime(a.punched_at, a.device_timezone || timezone)}
+                        </td>
                         <td className="mono">{a.device_user_id || "—"}</td>
                         <td>
                           <div>{a.member_name || a.device_user_name || "Unlinked"}</div>
@@ -155,7 +180,9 @@ export default function DeviceTab({ id, kind, initialData = null }) {
                   <tbody>
                     {rows.map((op) => (
                       <tr key={op.id}>
-                        <td className="timeline-time">{fmt(op.occurred_at || op.created_at)}</td>
+                        <td className="timeline-time">
+                          {formatDateTime(op.occurred_at || op.created_at, timezone)}
+                        </td>
                         <td>
                           <span className="badge tone-info">
                             {op.op_name ? op.op_name.replace(/_/g, " ") : `op ${op.op_type}`}

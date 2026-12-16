@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { apiAction, usePoll } from "@/lib/usePoll";
 import StatusBadge from "@/components/StatusBadge";
 
-// Attendance is push-only: devices upload ATTLOG to /iclock/cdata on their
-// own (ADMS). pull_attendance / reset_stamps are intentionally not offered.
+// ADMS command list supported by ZKTeco / eSSL firmware.
 const COMMAND_TYPES = [
+  ["pull_attendance", "Pull attendance logs from device"],
+  ["reset_stamps", "Reset attendance sync stamp"],
   ["pull_users", "Pull enrolled users from device"],
   ["pull_biodata", "Pull biometric templates from device"],
   ["pull_userpic", "Pull user photos from device"],
