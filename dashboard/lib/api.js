@@ -67,6 +67,7 @@ export const api = {
   photos: (id, params = {}) => request(`/api/v1/devices/${id}/photos${qs(params)}`),
 
   // Attendance queues
+  incoming: () => request(`/api/v1/attendance/incoming`),
   attendanceSummary: (params = {}) => request(`/api/v1/attendance/summary${qs(params)}`),
   attendanceAll: (params = {}) => request(`/api/v1/attendance${qs(params)}`),
   unmatched: (params = {}) => request(`/api/v1/attendance/unmatched${qs(params)}`),

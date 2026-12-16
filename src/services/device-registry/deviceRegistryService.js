@@ -40,9 +40,12 @@ export function createDeviceRegistryService({ deviceRepo, claimRepo, gymos, conf
       if (device.gym_id) throw Errors.conflict("Device already claimed by another gym");
       if (device.status === "DISABLED") throw Errors.conflict("Device is disabled");
 
-    // Verify the gym/branch exists in GymOS (source of truth).
-    const g = await resolveGymSafe(gymos, gymId, branchId);
-    if (!g || g.ok === false) throw Errors.badRequest("Gym or branch not found in GymOS");
+    // Verify the gym/branch exists in GymOS (source of truth) only when
+    // GymOS sync is enabled. Device-only mode allows a local claim.
+    if (config?.GYMOS_SYNC_ENABLED !== false) {
+      const g = await resolveGymSafe(gymos, gymId, branchId);
+      if (!g || g.ok === false) throw Errors.badRequest("Gym or branch not found in GymOS");
+    }
 
       const updated = await claimRepo.claim({
         deviceId, gymId, branchId, claimedBy, claimMethod, claimToken,

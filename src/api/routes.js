@@ -55,6 +55,7 @@ export default async function apiRoutes(app, opts) {
     config, health, deviceRegistry, discovery, attendance, attendanceRepo, telemetryRepo,
     heartbeatRepo, eventRepo, commandService, alertService, mappingRepo, deviceUserRepo, deviceDataRepo, deviceRepo, gymos, healthService,
   } = opts;
+  const syncEnabled = config?.GYMOS_SYNC_ENABLED !== false;
 
   // Health endpoints are registered on the management instance (public) in
   // app.js, NOT here, so they are not behind management auth.
@@ -150,6 +151,10 @@ export default async function apiRoutes(app, opts) {
     const q = z.object({ gym_id: z.string().uuid().optional(), device_id: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
     return { attendance: await attendanceRepo.listRecent({ gymId: q.gym_id, deviceId: q.device_id, limit: q.limit, offset: q.offset }) };
   });
+  // Unfiltered incoming feed — every punch as it arrives from a device.
+  app.get("/api/v1/attendance/incoming", async () => {
+    return { attendance: await attendanceRepo.listIncoming() };
+  });
   app.get("/api/v1/attendance/unmatched", async (req) => {
     const q = z.object({ gym_id: z.string().uuid().optional(), device_id: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().default(0) }).parse(req.query);
     return { attendance: await attendanceRepo.listUnmatched({ gymId: q.gym_id, deviceId: q.device_id, limit: q.limit, offset: q.offset }) };
@@ -163,6 +168,18 @@ export default async function apiRoutes(app, opts) {
   app.get("/api/v1/devices/:id/users", async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     return { users: deviceUserRepo ? await deviceUserRepo.listByDevice(id) : [] };
+  });
+  app.patch("/api/v1/devices/:id/users/:deviceUserId", async (req) => {
+    const { id, deviceUserId } = z.object({
+      id: z.string().uuid(),
+      deviceUserId: z.string().min(1),
+    }).parse(req.params);
+    const body = z.object({ name: z.string().trim().max(120).nullable().optional() }).parse(req.body || {});
+    await deviceRegistry.get(id);
+    if (!deviceUserRepo) throw Errors.notFound("Device users not enabled");
+    const user = await deviceUserRepo.updateName(id, deviceUserId, body.name ?? null);
+    if (!user) throw Errors.notFound("Device user not found");
+    return { user };
   });
   app.get("/api/v1/devices/:id/biometrics", async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
@@ -263,7 +280,7 @@ export default async function apiRoutes(app, opts) {
     }
     const [deviceUsers, gymMembersRes] = await Promise.all([
       deviceUserRepo ? deviceUserRepo.listByDevice(id) : Promise.resolve([]),
-      gymos.listMembers(device.gym_id, device.branch_id),
+      syncEnabled ? gymos.listMembers(device.gym_id, device.branch_id) : Promise.resolve({ members: [] }),
     ]);
     const members = gymMembersRes?.members || [];
     const result = attendance
@@ -312,6 +329,7 @@ export default async function apiRoutes(app, opts) {
   // ---- GymOS member directory (proxy for mapping UI) ----
   app.get("/api/v1/gymos/members", async (req) => {
     const q = z.object({ gym_id: z.string().uuid(), branch_id: z.string().uuid().optional() }).parse(req.query);
+    if (!syncEnabled) return { members: [], syncDisabled: true };
     return gymos.listMembers(q.gym_id, q.branch_id);
   });
 }

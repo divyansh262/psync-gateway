@@ -5,6 +5,8 @@ import { metrics } from "../../metrics/registry.js";
 
 export function createOutboxService({ outboxRepo, rabbitQueue, gymos, config, logger }) {
   let running = false;
+  // Device-only deployments keep punches local and never contact GymOS.
+  const syncEnabled = config?.GYMOS_SYNC_ENABLED !== false;
 
   async function deliverAttendance(payload) {
     await gymos.pushAttendance(payload);
@@ -14,6 +16,10 @@ export function createOutboxService({ outboxRepo, rabbitQueue, gymos, config, lo
   }
 
   async function startConsumer() {
+    if (!syncEnabled) {
+      logger.info("GymOS sync disabled; outbox consumer not started (device-only mode)");
+      return;
+    }
     if (!rabbitQueue?.isEnabled()) return;
     try {
       await rabbitQueue.startConsumer({
@@ -42,6 +48,7 @@ export function createOutboxService({ outboxRepo, rabbitQueue, gymos, config, lo
   }
 
   async function flushOnce() {
+    if (!syncEnabled) return { processed: 0, skipped: true };
     if (running) return { processed: 0, skipped: true };
     running = true;
     let processed = 0;

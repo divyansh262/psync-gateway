@@ -28,6 +28,8 @@ test("attendanceService auto-resolves member by PIN via GymOS, sorts batch chron
     attendanceRepo: {
       async insertIdempotent(rec) {
         insertedLogs.push(rec);
+        // The delivery job is now saved atomically with the punch.
+        if (rec.forwardPayload) forwarded.push(rec.forwardPayload);
         return { inserted: true, id: `att-${insertedLogs.length}` };
       },
     },
@@ -39,11 +41,6 @@ test("attendanceService auto-resolves member by PIN via GymOS, sorts batch chron
         const row = { ...rec, member_id: rec.memberId, full_name: rec.fullName };
         upserts.push(row);
         return row;
-      },
-    },
-    outboxRepo: {
-      async enqueue(_kind, payload) {
-        forwarded.push(payload);
       },
     },
     rabbitQueue: { isEnabled: () => false },
@@ -70,6 +67,9 @@ test("attendanceService auto-resolves member by PIN via GymOS, sorts batch chron
 
   assert.equal(res.stored, 2);
   assert.equal(res.unmatched, 2);
+  // Matched punches carry a forward job; unmatched punches carry null.
+  assert.equal(insertedLogs.filter((r) => r.matchStatus === "matched" && r.forwardPayload).length, 2);
+  assert.equal(insertedLogs.filter((r) => r.matchStatus === "unmatched" && r.forwardPayload === null).length, 2);
   // Unknown PIN 999 should only trigger one lookup due to short negative cache.
   assert.deepEqual(resolvedCalls, ["101", "999"]);
   // Forwarded in chronological order: 07:00 IST (01:30Z) before 08:00 IST (02:30Z).
@@ -79,6 +79,38 @@ test("attendanceService auto-resolves member by PIN via GymOS, sorts batch chron
   assert.equal(forwarded[0].punch_mode, "toggle");
   assert.equal(forwarded[0].debounce_seconds, 90);
   assert.equal(forwarded[0].member_id, memberId);
+});
+
+test("device-only mode stores punches locally without GymOS lookup or forward jobs", async () => {
+  const inserted = [];
+  let lookedUp = false;
+  let markedPayloads = null;
+
+  const service = createAttendanceService({
+    config: { GYMOS_SYNC_ENABLED: false },
+    deviceRepo: { async markAttendance() {} },
+    attendanceRepo: {
+      async insertIdempotent(rec) { inserted.push(rec); return { inserted: true }; },
+      async listUnmatchedByDeviceUser() {
+        return [{ id: "u1", source_event_id: "SN|101|t|1", device_user_id: "101", punched_at: new Date(), verify_method: "face", punch_state: null, work_code: null }];
+      },
+      async markMatched(_ids, _memberId, payloads) { markedPayloads = payloads; return 1; },
+    },
+    mappingRepo: { async resolve() { return null; } },
+    rabbitQueue: { isEnabled: () => false },
+    telemetryRepo: { async record() {} },
+    gymos: { async resolveMemberByPin() { lookedUp = true; return { ok: false }; } },
+    logger,
+  });
+
+  const device = { id: "dev-1", serial_number: "SN", gym_id: "gym-1", timezone: "Asia/Kolkata" };
+  await service.ingest(device, [{ deviceUserId: "101", timeRaw: "2026-12-12 10:00:00", verifyMethod: "face", verifyCode: "15" }]);
+  await service.reconcileUnmatched(device, "101", { member_id: "m-1", full_name: "Local Member" });
+
+  assert.equal(lookedUp, false);
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].forwardPayload, null);
+  assert.deepEqual(markedPayloads, [null]);
 });
 
 test("attendanceService autoMapDeviceUsers & reconcileUnmatched backfill historical punches", async () => {
@@ -103,8 +135,10 @@ test("attendanceService autoMapDeviceUsers & reconcileUnmatched backfill histori
       async listUnmatchedByDeviceUser(_devId, pin) {
         return pin === "205" ? unmatchedRows : [];
       },
-      async markMatched(ids) {
+      async markMatched(ids, _memberId, payloads) {
         markedIds.push(...ids);
+        // Marking matched and queuing delivery now happen in one repo call.
+        forwarded.push(...(payloads || []).filter(Boolean));
         return ids.length;
       },
     },
@@ -113,11 +147,6 @@ test("attendanceService autoMapDeviceUsers & reconcileUnmatched backfill histori
         const row = { ...rec, member_id: rec.memberId, full_name: rec.fullName };
         upserts.push(row);
         return row;
-      },
-    },
-    outboxRepo: {
-      async enqueue(_kind, payload) {
-        forwarded.push(payload);
       },
     },
     rabbitQueue: { isEnabled: () => false },

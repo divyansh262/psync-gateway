@@ -35,35 +35,20 @@ function buildForwardPayload({ device, mapping, sid, deviceUserId, punchedAt, ve
 }
 
 export function createAttendanceService({
-  deviceRepo, attendanceRepo, mappingRepo, outboxRepo, rabbitQueue, telemetryRepo, gymos, logger,
+  deviceRepo, attendanceRepo, mappingRepo, outboxRepo, rabbitQueue, telemetryRepo, gymos, config, logger,
 }) {
+  // Device-only mode keeps punches local: no GymOS PIN lookups and no
+  // forwarding jobs. The dashboard reads the stored rows directly.
+  const syncEnabled = config?.GYMOS_SYNC_ENABLED !== false;
   // Short-lived negative cache so repeated unknown punches don't hammer GymOS.
   const unknownPinCache = new Map();
   const NEGATIVE_CACHE_TTL_MS = 15_000;
-
-  async function enqueueForward(forwardPayload) {
-    let publishedToRabbit = false;
-    if (rabbitQueue?.isEnabled()) {
-      try {
-        await rabbitQueue.publishAttendance(forwardPayload);
-        publishedToRabbit = true;
-      } catch (err) {
-        logger.warn(
-          { err: err.message, sourceEventId: forwardPayload.source_event_id },
-          "rabbitmq publish failed; falling back to postgres outbox"
-        );
-      }
-    }
-    if (!publishedToRabbit) {
-      await outboxRepo.enqueue("attendance", forwardPayload);
-    }
-  }
 
   async function resolveMappingWithPinFallback(device, deviceUserId) {
     const existing = await mappingRepo.resolve(device.id, deviceUserId);
     if (existing) return existing;
 
-    if (!device.gym_id || typeof gymos?.resolveMemberByPin !== "function") {
+    if (!syncEnabled || !device.gym_id || typeof gymos?.resolveMemberByPin !== "function") {
       return null;
     }
 
@@ -118,20 +103,22 @@ export function createAttendanceService({
     const rows = await attendanceRepo.listUnmatchedByDeviceUser(device.id, String(deviceUserId));
     if (!rows.length) return 0;
 
-    await attendanceRepo.markMatched(rows.map((r) => r.id), mapping.member_id);
-    for (const r of rows) {
-      const forwardPayload = buildForwardPayload({
-        device,
-        mapping,
-        sid: r.source_event_id,
-        deviceUserId: r.device_user_id,
-        punchedAt: r.punched_at,
-        verifyMethod: r.verify_method,
-        punchState: r.punch_state,
-        workCode: r.work_code,
-      });
-      await enqueueForward(forwardPayload);
-    }
+    // Mark matched and enqueue delivery in one transaction. If either write
+    // fails, the reconciliation is rolled back and GymOS never sees a row that
+    // is matched but has no delivery job.
+    const forwardPayloads = syncEnabled
+      ? rows.map((r) => buildForwardPayload({
+          device,
+          mapping,
+          sid: r.source_event_id,
+          deviceUserId: r.device_user_id,
+          punchedAt: r.punched_at,
+          verifyMethod: r.verify_method,
+          punchState: r.punch_state,
+          workCode: r.work_code,
+        }))
+      : rows.map(() => null);
+    await attendanceRepo.markMatched(rows.map((r) => r.id), mapping.member_id, forwardPayloads);
     logger.info(
       { deviceId: device.id, deviceUserId, count: rows.length, memberId: mapping.member_id },
       "reconciled previously unmatched attendance"
@@ -217,7 +204,22 @@ export function createAttendanceService({
           const matchStatus = mapping ? "matched" : "unmatched";
           const sid = sourceEventId(device.serial_number, p);
 
-          // 3. Idempotent insert.
+          // 3. Build the delivery job first, then save the punch and its job
+          // atomically. If the second write fails PostgreSQL rolls back both,
+          // so a later retry is not mistaken for an already-delivered duplicate.
+          const forwardPayload = syncEnabled && matchStatus === "matched"
+            ? buildForwardPayload({
+                device,
+                mapping,
+                sid,
+                deviceUserId: p.deviceUserId,
+                punchedAt,
+                verifyMethod: p.verifyMethod,
+                punchState: p.punchState,
+                workCode: p.workcode,
+              })
+            : null;
+
           const { inserted } = await attendanceRepo.insertIdempotent({
             gymId: device.gym_id,
             branchId: device.branch_id,
@@ -233,6 +235,7 @@ export function createAttendanceService({
             rawMeta: p.rawMeta || {},
             sourceEventId: sid,
             matchStatus,
+            forwardPayload,
           });
 
           if (!inserted) {
@@ -242,23 +245,13 @@ export function createAttendanceService({
           }
 
           await deviceRepo.markAttendance(device.id);
+          await telemetryRepo.record(device.id, "attendance", { deviceUserId: p.deviceUserId, at: punchedAt.toISOString() }, "gateway");
 
           if (matchStatus === "matched") {
             summary.stored++;
             metrics.attendanceProcessed.inc({ result: "stored" });
-            // 4. Durably enqueue forwarding to GymOS (RabbitMQ primary, Postgres outbox fallback).
-            const forwardPayload = buildForwardPayload({
-              device,
-              mapping,
-              sid,
-              deviceUserId: p.deviceUserId,
-              punchedAt,
-              verifyMethod: p.verifyMethod,
-              punchState: p.punchState,
-              workCode: p.workcode,
-            });
-            await enqueueForward(forwardPayload);
-            await telemetryRepo.record(device.id, "attendance", { deviceUserId: p.deviceUserId, at: punchedAt.toISOString() }, "gateway");
+            // Delivery is forwarded by the outbox worker from the job saved
+            // alongside the punch above.
           } else {
             summary.unmatched++;
             metrics.attendanceProcessed.inc({ result: "unmatched" });

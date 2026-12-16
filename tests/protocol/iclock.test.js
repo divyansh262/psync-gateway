@@ -6,7 +6,7 @@ import { createProtocolRegistry } from "../../src/protocols/registry.js";
 
 function makeHarness() {
   const calls = { ingested: [], dispatched: 0, completed: [], events: [], users: [], biometrics: [], opLogs: [], telemetry: [], deviceInfoUpdates: [] };
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, routerOptions: { caseSensitive: false } });
   const fakeDevice = { id: "dev-1", serial_number: "EUF7263000673", manufacturer: "ZKTeco", timezone: "Asia/Kolkata" };
 
   app.register(iclockRoutes, {
@@ -64,7 +64,7 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     payload: "101\t2026-12-09 19:30:00\t0\t1\t\n",
   });
   assert.equal(att.statusCode, 200);
-  assert.equal(att.body, "OK");
+  assert.equal(att.body, "OK: 1");
   assert.equal(calls.ingested.length, 1);
   assert.equal(calls.ingested[0][0].deviceUserId, "101");
 
@@ -122,7 +122,7 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     payload: "2\t2026-12-11 08:00:00\t0\t15\t\n",
   });
   assert.equal(ed.statusCode, 200);
-  assert.equal(ed.body, "OK");
+  assert.equal(ed.body, "OK: 1");
   assert.equal(calls.ingested.length, 3);
   assert.equal(calls.ingested[2][0].deviceUserId, "2");
   assert.equal(calls.ingested[2][0].verifyMethod, "face");
@@ -158,7 +158,60 @@ test("iclock routes .aspx handshake options, attendance, getrequest, and devicec
     payload: "Pin=99\tVerified=1\tInOutState=0\tTime_second=2026-12-16 12:00:00\n",
   });
   assert.equal(txRes.statusCode, 200);
-  assert.equal(txRes.body, "OK");
+  assert.equal(txRes.body, "OK: 1");
   assert.equal(calls.ingested.length, 4);
   assert.equal(calls.ingested[3][0].deviceUserId, "99");
+
+  const upper = await app.inject({
+    method: "GET",
+    url: "/ICLOCK/getrequest.aspx?SN=EUF7263000673",
+  });
+  assert.equal(upper.statusCode, 200);
+  assert.equal(upper.body, "C:cmd-1:GETDEVICEINFO");
+});
+
+test("iclock never acks an attendance batch that is malformed or not fully stored", async () => {
+  let ingestResult = { received: 1, stored: 1, duplicate: 0, unmatched: 0, invalid: 0, failed: 0 };
+  let failures = 0;
+  const events = [];
+  const app = Fastify({ logger: false });
+  app.register(iclockRoutes, {
+    registry: createProtocolRegistry(),
+    discovery: { async discover() { return { id: "dev-1", serial_number: "EUF7263000673", manufacturer: "eSSL", timezone: "Asia/Kolkata" }; } },
+    attendance: { async ingest() { return ingestResult; } },
+    commandService: { async dispatch() { return { body: "OK" }; }, async complete() {}, async acknowledge() {} },
+    deviceRepo: { async touch() {}, async recordFailure() { failures++; }, async updateInfo() {} },
+    deviceUserRepo: { async upsertMany() { return 0; } },
+    deviceDataRepo: { async upsertBiometrics() { return 0; }, async upsertOperationLogs() { return 0; }, async upsertAttPhotos() { return 0; } },
+    telemetryRepo: { async record() {} },
+    eventRepo: { async record(ev) { events.push(ev); } },
+    config: {},
+    logger: { warn() {}, error() {}, info() {} },
+  });
+
+  const post = (payload) => app.inject({
+    method: "POST",
+    url: "/iclock/cdata.aspx?SN=EUF7263000673&table=ATTLOG",
+    headers: { "content-type": "text/plain" },
+    payload,
+  });
+
+  // Malformed: nonblank body that parses no punches must not be acked.
+  const malformed = await post("not-a-punch-row\n");
+  assert.equal(malformed.statusCode, 400);
+  assert.equal(malformed.body, "ERR:MALFORMED");
+  assert.equal(events.at(-1).processingStatus, "failed");
+
+  // Storage failure: a failed row must produce a 503 so the device retries.
+  ingestResult = { received: 1, stored: 0, duplicate: 0, unmatched: 0, invalid: 0, failed: 1 };
+  const failed = await post("101\t2026-12-09 19:30:00\t0\t1\t\n");
+  assert.equal(failed.statusCode, 503);
+  assert.equal(failed.body, "ERR:STORAGE");
+  assert.equal(failures, 2);
+
+  // Already-saved retry and unmatched rows are accounted for before acking.
+  ingestResult = { received: 2, stored: 0, duplicate: 1, unmatched: 1, invalid: 0, failed: 0 };
+  const ok = await post("101\t2026-12-09 19:30:00\t0\t1\t\n102\t2026-12-09 19:31:00\t0\t1\t\n");
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.body, "OK: 2");
 });

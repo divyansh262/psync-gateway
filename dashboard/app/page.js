@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { api, countByStatus } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { displayAttendanceName, formatDateTime } from "@/lib/format";
 import StatCard from "@/components/StatCard";
 import StatusBadge from "@/components/StatusBadge";
 
@@ -248,7 +248,7 @@ export default async function OverviewPage() {
                         )}
                       </td>
                       <td className="mono">{a.device_user_id || "—"}</td>
-                      <td>{a.member_name || a.device_user_name || "—"}</td>
+                      <td>{displayAttendanceName(a, "—")}</td>
                       <td className="dim">
                         {[a.punch_state?.replace(/_/g, " "), a.verify_method].filter(Boolean).join(" · ") || "—"}
                       </td>

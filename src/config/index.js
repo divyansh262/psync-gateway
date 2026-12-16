@@ -48,6 +48,9 @@ const schema = z.object({
   RABBITMQ_RETRY_DELAY_MS: int(30000),
 
   // GymOS integration (additive HTTP contract; no shared DB).
+  // Set false to run device-only: punches are stored locally and shown in the
+  // dashboard without any member lookup or attendance forwarding to GymOS.
+  GYMOS_SYNC_ENABLED: bool(true),
   GYMOS_BASE_URL: z.string().url().default("https://psync.tech"),
   GYMOS_SHARED_SECRET: z.string().min(1),
   GYMOS_TIMEOUT_MS: int(8000),

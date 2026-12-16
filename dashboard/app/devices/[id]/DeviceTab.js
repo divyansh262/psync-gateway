@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { apiAction, usePoll } from "@/lib/usePoll";
-import { formatDateTime } from "@/lib/format";
+import { cleanDeviceName, displayAttendanceName, formatDateTime } from "@/lib/format";
 import StatusBadge from "@/components/StatusBadge";
 
 function friendlyEndpoint(ep) {
@@ -26,7 +26,8 @@ export default function DeviceTab({ id, kind, timezone = "Asia/Kolkata", initial
   const path = `/api/gateway/api/v1/devices/${id}/${kind}${
     kind === "attendance" || kind === "operation-logs" ? "?limit=200" : ""
   }`;
-  const { data, error, loading, reload } = usePoll(path, 15000, initialData);
+  const pollMs = kind === "attendance" ? 5000 : 15000;
+  const { data, error, loading, reload } = usePoll(path, pollMs, initialData);
   const [pullBusy, setPullBusy] = useState(false);
   const [pullMsg, setPullMsg] = useState(null);
 
@@ -144,7 +145,7 @@ export default function DeviceTab({ id, kind, timezone = "Asia/Kolkata", initial
                         </td>
                         <td className="mono">{a.device_user_id || "—"}</td>
                         <td>
-                          <div>{a.member_name || a.device_user_name || "Unlinked"}</div>
+                          <div>{displayAttendanceName(a, "—")}</div>
                           {a.member_id && (
                             <div className="faint mono" style={{ fontSize: 11 }}>
                               {a.member_code || `${a.member_id.slice(0, 8)}…`}
@@ -178,24 +179,27 @@ export default function DeviceTab({ id, kind, timezone = "Asia/Kolkata", initial
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((op) => (
-                      <tr key={op.id}>
-                        <td className="timeline-time">
-                          {formatDateTime(op.occurred_at || op.created_at, timezone)}
-                        </td>
-                        <td>
-                          <span className="badge tone-info">
-                            {op.op_name ? op.op_name.replace(/_/g, " ") : `op ${op.op_type}`}
-                          </span>
-                        </td>
-                        <td className="mono">
-                          {op.operator_name ? `${op.operator_name} (PIN ${op.op_who})` : `PIN ${op.op_who}`}
-                        </td>
-                        <td className="mono dim">
-                          {[op.value1, op.value2, op.value3].join(" / ")}
-                        </td>
-                      </tr>
-                    ))}
+                    {rows.map((op) => {
+                      const opName = cleanDeviceName(op.operator_name, op.operator_raw_name);
+                      return (
+                        <tr key={op.id}>
+                          <td className="timeline-time">
+                            {formatDateTime(op.occurred_at || op.created_at, timezone)}
+                          </td>
+                          <td>
+                            <span className="badge tone-info">
+                              {op.op_name ? op.op_name.replace(/_/g, " ") : `op ${op.op_type}`}
+                            </span>
+                          </td>
+                          <td className="mono">
+                            {opName ? `${opName} (PIN ${op.op_who})` : `PIN ${op.op_who}`}
+                          </td>
+                          <td className="mono dim">
+                            {[op.value1, op.value2, op.value3].join(" / ")}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

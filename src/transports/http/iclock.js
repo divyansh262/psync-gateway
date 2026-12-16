@@ -16,6 +16,22 @@ function normalizeEndpoint(rawPath) {
   return String(rawPath || "").replace(/\.aspx$/i, "").toLowerCase();
 }
 
+// A device clears its local buffer on any 2xx ack. Never acknowledge a batch
+// until every nonblank row has been stored, matched as unmatched, or found to
+// be an already-saved retry.
+function countNonblankRows(rawBody) {
+  return String(rawBody || "")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "").length;
+}
+
+class AttendanceAckError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 const DATA_TABLES = new Set([
   "operlog",
   "user",
@@ -55,7 +71,7 @@ export default async function iclockRoutes(app, opts) {
 
   // Log every /iclock hit before routing so dropped bodies are visible.
   app.addHook("onRequest", async (req) => {
-    if (!String(req.url).startsWith("/iclock")) return;
+    if (!String(req.url).toLowerCase().startsWith("/iclock")) return;
     logger.info(
       {
         requestId: req.id,
@@ -70,8 +86,8 @@ export default async function iclockRoutes(app, opts) {
     );
   });
 
-  // Register a catch-all for the /iclock prefix (all methods).
-  app.all("/iclock/*", async (req, reply) => {
+  // Register /iclock and /iclock/* (all methods).
+  const handleIclock = async (req, reply) => {
     const started = process.hrtime.bigint();
     const requestId = req.id;
     const ip = clientIp(req);
@@ -131,6 +147,13 @@ export default async function iclockRoutes(app, opts) {
       let attSummary = { received: 0, stored: 0, duplicate: 0, unmatched: 0, invalid: 0, failed: 0 };
       if (punches.length > 0) {
         attSummary = await attendance.ingest(device, punches);
+        const accounted = attSummary.stored + attSummary.unmatched + attSummary.duplicate;
+        if (attSummary.failed > 0 || attSummary.invalid > 0 || accounted < punches.length) {
+          throw new AttendanceAckError(
+            "ERR:STORAGE",
+            `${sourceKind} attendance not fully stored: ${accounted}/${punches.length}`
+          );
+        }
       }
 
       const savedUsers = deviceUserRepo && parsed.users.length
@@ -233,20 +256,47 @@ export default async function iclockRoutes(app, opts) {
         (route === "/iclock/cdata" || route === "/iclock/edata");
       if (isAttendancePost) {
         const rawBody = String(req.body || "");
-        const punches = adapter.parseAttendance({ query: req.query, body: rawBody, endpoint });
-        const summary = await attendance.ingest(device, punches);
-        if (rawBody.length > 0 && punches.length === 0) {
+        const expectedRows = countNonblankRows(rawBody);
+        let punches;
+        try {
+          punches = adapter.parseAttendance({ query: req.query, body: rawBody, endpoint });
+        } catch (err) {
+          throw new AttendanceAckError("ERR:MALFORMED", `attendance parse error: ${err.message}`);
+        }
+        if (expectedRows > 0 && punches.length === 0) {
           logger.warn(
             { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, sampleCols: rawBody.split(/\r?\n/)[0]?.split("\t").length || 0 },
             "attlog body contained no parseable punches"
           );
-        } else {
-          logger.info(
-            { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, parsed: punches.length, ...summary },
-            "cdata upload processed"
+          await eventRepo.record({
+            deviceId: device.id, requestId, eventType: "attendance", endpoint, method, sourceIp: ip,
+            protocol: adapter.protocol, processingStatus: "failed",
+            metadata: { table, expectedRows, parsed: 0, reason: "malformed_batch" },
+          });
+          // Do not ack: the device would drop rows the gateway never stored.
+          throw new AttendanceAckError("ERR:MALFORMED", "attlog body contained no parseable punches");
+        }
+
+        const summary = await attendance.ingest(device, punches);
+        const accounted = summary.stored + summary.unmatched + summary.duplicate;
+        if (summary.failed > 0 || summary.invalid > 0 || accounted < expectedRows) {
+          await eventRepo.record({
+            deviceId: device.id, requestId, eventType: "attendance", endpoint, method, sourceIp: ip,
+            protocol: adapter.protocol, processingStatus: "failed",
+            metadata: { table, expectedRows, ...summary, reason: "storage_failure" },
+          });
+          throw new AttendanceAckError(
+            "ERR:STORAGE",
+            `attendance not fully stored: ${accounted}/${expectedRows}`
           );
         }
-        body = adapter.attendanceAck(punches.length);
+
+        logger.info(
+          { deviceId: device.id, serial: device.serial_number, table, bodyBytes: rawBody.length, parsed: punches.length, ...summary },
+          "cdata upload processed"
+        );
+        // Ack only the rows that are safely accounted for.
+        body = `OK: ${accounted}`;
         await eventRepo.record({
           deviceId: device.id, requestId, eventType: "attendance", endpoint, method, sourceIp: ip,
           protocol: adapter.protocol, processingStatus: "processed",
@@ -345,11 +395,16 @@ export default async function iclockRoutes(app, opts) {
       }
     } catch (err) {
       status = "error";
-      metrics.protocolErrors.inc({ manufacturer: adapter.manufacturer, code: "handler_error" });
-      logger.error({ err: err.message, requestId, deviceId: device.id, endpoint }, "device request handler error");
+      const isAckError = err instanceof AttendanceAckError;
+      // A 2xx here tells the device to clear its buffer. Never do that when
+      // storage failed or the batch was malformed: let the device retry.
+      const code = isAckError ? err.code : "ERR:HANDLER";
+      const httpCode = isAckError ? (code === "ERR:MALFORMED" ? 400 : 503) : 500;
+      metrics.protocolErrors.inc({ manufacturer: adapter.manufacturer, code: isAckError ? code : "handler_error" });
+      logger.error({ err: err.message, code, requestId, deviceId: device.id, endpoint }, "device request handler error");
       await deviceRepo.recordFailure(device.id);
       reply.type("text/plain");
-      return reply.code(200).send("OK");
+      return reply.code(httpCode).send(code);
     }
 
     // 4. Heartbeat touch with measured response time.
@@ -369,5 +424,7 @@ export default async function iclockRoutes(app, opts) {
       logger.debug?.({ requestId, endpoint, method, responsePreview: String(body).slice(0, 300) }, "device response");
     }
     return reply.code(200).send(body);
-  });
+  };
+  app.all("/iclock", handleIclock);
+  app.all("/iclock/*", handleIclock);
 }

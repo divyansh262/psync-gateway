@@ -13,6 +13,7 @@
 import { metrics } from "../../metrics/registry.js";
 
 export function createHeartbeatService({ deviceRepo, heartbeatRepo, alertRepo, gymos, config, logger }) {
+  const syncEnabled = config?.GYMOS_SYNC_ENABLED !== false;
   function expectedInterval(device) {
     const exp = device.expected_heartbeat_seconds;
     if (exp && exp >= config.HEARTBEAT_MIN_INTERVAL_SECONDS) {
@@ -76,7 +77,9 @@ export function createHeartbeatService({ deviceRepo, heartbeatRepo, alertRepo, g
                 : `Device ${d.serial_number} offline outside operating hours`,
             });
             logger.warn({ deviceId: d.id, serial: d.serial_number, gapSec: Math.round(gapMs / 1000) }, "device offline");
-            gymos.notifyDeviceStatus({ device_id: d.id, gym_id: d.gym_id, status: "OFFLINE" });
+            if (syncEnabled) {
+              gymos.notifyDeviceStatus({ device_id: d.id, gym_id: d.gym_id, status: "OFFLINE" });
+            }
           }
         } else if (gapMs > expectedMs && d.status === "ACTIVE") {
           await deviceRepo.setStatus(d.id, "ACTIVE"); // stay active but could warn

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePoll } from "@/lib/usePoll";
-import { formatDateTime } from "@/lib/format";
+import { displayAttendanceName, formatDateTime } from "@/lib/format";
 import StatusBadge from "@/components/StatusBadge";
 
 function friendlyState(state) {
@@ -32,7 +32,7 @@ export default function AttendanceClient({
 
   const { data, error, loading, reload } = usePoll(
     `${endpointBase}?${qs.toString()}`,
-    10000,
+    5000,
     deviceId ? null : { attendance: initialRows }
   );
 
@@ -105,7 +105,7 @@ export default function AttendanceClient({
               ? "Unmapped Check-in Logs"
               : "Attendance Logs"}
           </h2>
-          <span className="card-meta">Auto-refreshes every 10s · {rows.length} shown</span>
+          <span className="card-meta">Auto-refreshes every 5s · {rows.length} shown</span>
         </div>
         <div className="card-body tight">
           {loading && !data ? (
@@ -157,7 +157,7 @@ export default function AttendanceClient({
                       </td>
                       <td className="mono">{a.device_user_id || "—"}</td>
                       <td>
-                        <div>{a.member_name || a.device_user_name || "—"}</div>
+                        <div>{displayAttendanceName(a, "—")}</div>
                         {a.member_code && (
                           <div className="faint mono" style={{ fontSize: 11 }}>
                             {a.member_code}

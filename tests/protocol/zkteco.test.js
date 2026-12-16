@@ -239,9 +239,11 @@ test("parseAttendance supports rtlog/querydata key-value format and punch states
   assert.equal(punches[0].workcode, "12");
 });
 
-test("parseCommandResult extracts multi-line CMD=INFO hardware properties and decodeDeviceName preserves encrypted base64", () => {
+test("parseCommandResult extracts multi-line CMD=INFO hardware properties and decodeDeviceName drops encrypted base64 from name while keeping rawName", () => {
   const reg = createProtocolRegistry();
   const a = reg.byManufacturer("ZKTeco");
+  assert.ok(reg.resolve({ url: "/ICLOCK/cdata.aspx?SN=ABC", method: "GET", query: { SN: "ABC" }, headers: {} }));
+  assert.ok(reg.resolve({ url: "/iclock?SN=ABC", method: "GET", query: { SN: "ABC" }, headers: {} }));
   const res = a.parseCommandResult({
     query: {},
     body: "ID=abc123&Return=0&CMD=INFO\n~DeviceName=x 2008\nMAC=00:17:61:12:84:8a\nTransactionCount=33\n",
@@ -255,7 +257,8 @@ test("parseCommandResult extracts multi-line CMD=INFO hardware properties and de
     query: { table: "OPERLOG" },
     body: "USER PIN=1\tName=iw/+pLUUrv6fpejCC1diXw==\tPri=0\n",
   });
-  assert.equal(encUser[0].name, "iw/+pLUUrv6fpejCC1diXw==");
+  assert.equal(encUser[0].name, null);
+  assert.equal(encUser[0].rawName, "iw/+pLUUrv6fpejCC1diXw==");
 });
 
 test("handshakeAck returns server time for rtdata type=time", () => {

@@ -95,7 +95,8 @@ export function createDeviceDataRepo(pool) {
       const { rows } = await pool.query(
         `SELECT l.id, l.device_id, l.op_type, l.op_name, l.op_who, l.occurred_at,
                 l.value1, l.value2, l.value3, l.raw_meta, l.created_at,
-                COALESCE(dm.full_name, du.name) AS operator_name
+                COALESCE(dm.full_name, du.name) AS operator_name,
+                du.raw_name AS operator_raw_name
          FROM device_operation_logs l
          LEFT JOIN device_members dm ON dm.device_id = l.device_id AND dm.device_user_id = l.op_who
          LEFT JOIN device_users du ON du.device_id = l.device_id AND du.device_user_id = l.op_who

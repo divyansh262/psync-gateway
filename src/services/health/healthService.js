@@ -2,21 +2,25 @@
 // distinguish (gateway / device connected / communicating / sync ok) plus
 // per-device health and statistics.
 
-export function createHealthService({ deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, alertRepo, pool, rabbitQueue, startedAt }) {
+export function createHealthService({ deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, alertRepo, pool, rabbitQueue, config, startedAt }) {
+  const syncEnabled = config?.GYMOS_SYNC_ENABLED !== false;
   async function gateway() {
     let db = false;
     try {
       await pool.query("SELECT 1");
       db = true;
     } catch { db = false; }
-    const queueStatus = rabbitQueue?.isEnabled() ? rabbitQueue.status() : "disabled";
+    // In device-only mode no delivery queue is used at all.
+    const queueStatus = !syncEnabled
+      ? "disabled"
+      : rabbitQueue?.isEnabled() ? rabbitQueue.status() : "up";
     return {
       status: db ? "ok" : "degraded",
       uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
       database: db ? "up" : "down",
       queue: {
-        driver: rabbitQueue?.isEnabled() ? "rabbitmq" : "postgres-outbox",
-        status: rabbitQueue?.isEnabled() ? queueStatus : "up",
+        driver: syncEnabled && rabbitQueue?.isEnabled() ? "rabbitmq" : "none",
+        status: queueStatus,
       },
       memory: { rss: process.memoryUsage().rss, heapUsed: process.memoryUsage().heapUsed },
       pid: process.pid,
@@ -53,7 +57,8 @@ export function createHealthService({ deviceRepo, attendanceRepo, telemetryRepo,
         gateway: "online",
         deviceConnected: Boolean(device.last_seen_at),
         deviceCommunicating: gapSec != null && gapSec <= 300,
-        attendanceSyncOk: stats.delivered > 0 || stats.total === 0,
+        // Device-only mode has nothing to sync; stored punches are current.
+        attendanceSyncOk: syncEnabled ? (stats.delivered > 0 || stats.total === 0) : true,
       },
       attendance: stats,
       telemetry,

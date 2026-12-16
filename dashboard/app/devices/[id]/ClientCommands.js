@@ -21,6 +21,7 @@ const COMMAND_TYPES = [
   ["disable_user", "Disable a user on device"],
   ["enable_user", "Enable a user on device"],
   ["delete_user", "Delete a user from device"],
+  ["clear_logs", "Clear device attendance logs"],
   ["reboot", "Reboot device"],
 ];
 

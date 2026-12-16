@@ -67,14 +67,19 @@ function isPrintableText(str) {
 
 /**
  * Some ZKTeco firmwares send plain names, while others send UTF-8/UTF-16LE base64
- * or encrypted base64 blobs. Only decode base64 when it unambiguously yields
- * clean printable text; otherwise keep original and preserve rawName.
+ * or encrypted base64 blobs. Decode base64 when it unambiguously yields clean
+ * printable text; drop encrypted binary blobs from `name` (while keeping `rawName`)
+ * so ciphertext never shows up as a member name.
  */
 export function decodeDeviceName(raw) {
   if (raw === undefined || raw === null) return { name: null, rawName: null };
   const s = String(raw).trim();
   if (!s) return { name: null, rawName: null };
-  if (/^[A-Za-z0-9+/]+={1,2}$/.test(s) && s.length % 4 === 0 && s.length >= 8) {
+  const looksBase64 =
+    s.length >= 8 &&
+    s.length % 4 === 0 &&
+    (/^[A-Za-z0-9+/]+={1,2}$/.test(s) || (s.length >= 24 && /^[A-Za-z0-9+/]+$/.test(s) && /[+/]/.test(s)));
+  if (looksBase64) {
     try {
       const buf = Buffer.from(s, "base64");
       if (buf.length > 0 && buf.toString("base64") === s) {
@@ -88,6 +93,10 @@ export function decodeDeviceName(raw) {
           if (isPrintableText(utf16)) {
             return { name: utf16, rawName: s };
           }
+        }
+        // Non-printable base64 >= 12 bytes (e.g. 16-byte AES block ciphertext) is not a readable name.
+        if (buf.length >= 12) {
+          return { name: null, rawName: s };
         }
       }
     } catch {
@@ -218,8 +227,8 @@ export class ZKTecoAdapter extends BaseAdapter {
   }
 
   matches(req) {
-    const url = req.url || "";
-    return url.startsWith("/iclock/");
+    const url = String(req.url || "").toLowerCase();
+    return url === "/iclock" || url.startsWith("/iclock/") || url.startsWith("/iclock?");
   }
 
   parseHandshake(ctx) {
@@ -679,9 +688,10 @@ export class ZKTecoAdapter extends BaseAdapter {
         // StartTime/EndTime are mandatory on this firmware. Always send a range.
         const start = payload.startTime || "1970-01-01 00:00:00";
         const end = payload.endTime || "2035-12-31 23:59:59";
-        // Official ZK wire format: space after ATTLOG, tab between StartTime and EndTime.
-        // C:<id>:DATA QUERY ATTLOG StartTime=...<HT>EndTime=...
-        return `DATA QUERY ATTLOG StartTime=${start}\tEndTime=${end}`;
+        // Official ZK wire format: space after ATTLOG, tab between StartTime and EndTime
+        // (payload.space can use space for legacy eSSL variants during diagnostics).
+        const sep = payload.space ? " " : "\t";
+        return `DATA QUERY ATTLOG StartTime=${start}${sep}EndTime=${end}`;
       }
       case "pull_users":
         return payload.mode === "tabledata"
@@ -740,7 +750,7 @@ export class ZKTecoAdapter extends BaseAdapter {
         }
         continue;
       }
-      if (lastEntry && !line.includes("\t") && line.includes("=")) {
+      if (lastEntry && line.includes("=") && !/^[0-9a-f-]{8,}\t/i.test(line)) {
         // GET OPTIONS may return comma-separated Key=Value pairs on one line:
         // ATTLOGStamp=0,Stamp=0,
         for (const part of line.split(",")) {

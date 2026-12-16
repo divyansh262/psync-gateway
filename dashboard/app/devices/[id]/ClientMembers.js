@@ -3,13 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiAction, usePoll } from "@/lib/usePoll";
-
-function looksEncryptedName(u) {
-  const n = String(u?.name || "").trim();
-  if (!n || n.length < 16 || n.length % 4 !== 0) return false;
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(n)) return false;
-  return u.raw_name === n;
-}
+import { cleanDeviceName } from "@/lib/format";
 
 export default function ClientMembers({ id, device }) {
   const router = useRouter();
@@ -50,7 +44,29 @@ export default function ClientMembers({ id, device }) {
   const [memberFilter, setMemberFilter] = useState("");
   const [msg, setMsg] = useState(null);
   const [pullMsg, setPullMsg] = useState(null);
+  const [editingPin, setEditingPin] = useState(null);
+  const [editingName, setEditingName] = useState("");
   const [busy, setBusy] = useState(false);
+
+  async function saveDeviceUserName(e, deviceUserId) {
+    e.preventDefault();
+    setBusy(true);
+    setPullMsg(null);
+    try {
+      await apiAction(
+        `/api/gateway/api/v1/devices/${id}/users/${encodeURIComponent(deviceUserId)}`,
+        { method: "PATCH", body: { name: editingName.trim() || null } }
+      );
+      setEditingPin(null);
+      setEditingName("");
+      reloadUsers();
+      router.refresh();
+    } catch (err) {
+      setPullMsg({ ok: false, text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function autoMap() {
     setBusy(true);
@@ -201,18 +217,44 @@ export default function ClientMembers({ id, device }) {
                     if (u.palm_count > 0) bioParts.push(`Palm ×${u.palm_count}`);
                     if (u.photo_count > 0) bioParts.push("Photo");
                     if (u.has_password) bioParts.push("PIN/Pwd");
-                    const encryptedName = looksEncryptedName(u);
-                    const displayName = u.linked_full_name || (encryptedName ? "Encrypted on device" : u.name || "—");
+                    const deviceName = cleanDeviceName(u.name, u.raw_name);
+                    const displayName = u.linked_full_name || deviceName || "—";
+                    const isEditing = editingPin === u.device_user_id;
                     return (
                       <tr key={u.id}>
                         <td className="mono">{u.device_user_id}</td>
                         <td>
-                          <div className={encryptedName && !u.linked_full_name ? "dim" : undefined} title={encryptedName ? u.name : undefined}>
-                            {displayName}
-                          </div>
-                          {encryptedName && (
-                            <div className="faint mono" style={{ fontSize: 11 }}>
-                              Device text encrypted
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => saveDeviceUserName(e, u.device_user_id)}
+                              style={{ display: "flex", gap: 6, alignItems: "center" }}
+                            >
+                              <input
+                                className="input"
+                                style={{ minWidth: 140, padding: "4px 8px" }}
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                placeholder={`Member #${u.device_user_id}`}
+                                autoFocus
+                              />
+                              <button type="submit" className="btn btn-sm btn-primary" disabled={busy}>
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  setEditingPin(null);
+                                  setEditingName("");
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <div className={displayName === "—" ? "dim" : undefined}>
+                              {displayName}
                             </div>
                           )}
                           {u.raw_meta?.TZ && (
@@ -238,14 +280,27 @@ export default function ClientMembers({ id, device }) {
                             {isLinked ? "Linked" : "Unlinked"}
                           </span>
                         </td>
-                        <td style={{ textAlign: "right" }}>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          {!u.linked_full_name && !isEditing && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ marginRight: !isLinked && !needsClaim ? 6 : 0 }}
+                              onClick={() => {
+                                setEditingPin(u.device_user_id);
+                                setEditingName(deviceName || "");
+                              }}
+                            >
+                              {deviceName ? "Edit Name" : "Set Name"}
+                            </button>
+                          )}
                           {!isLinked && !needsClaim && (
                             <button
                               type="button"
                               className="btn btn-sm"
                               onClick={() => {
                                 setUserId(u.device_user_id);
-                                if (u.name && !encryptedName) setFullName(u.name);
+                                if (deviceName) setFullName(deviceName);
                               }}
                             >
                               Select PIN

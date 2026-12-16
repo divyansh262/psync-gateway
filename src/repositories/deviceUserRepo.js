@@ -72,5 +72,16 @@ export function createDeviceUserRepo(pool) {
       );
       return rows;
     },
+    async updateName(deviceId, deviceUserId, name) {
+      const trimmed = name ? String(name).trim() : null;
+      const { rows } = await pool.query(
+        `UPDATE device_users
+         SET name = $3, updated_at = now()
+         WHERE device_id = $1 AND device_user_id = $2
+         RETURNING *`,
+        [deviceId, String(deviceUserId), trimmed || null]
+      );
+      return rows[0] || null;
+    },
   };
 }

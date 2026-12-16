@@ -61,9 +61,9 @@ export async function buildApp(overrides = {}) {
   // Services
   const discovery = createDeviceDiscoveryService({ deviceRepo, eventRepo, logger });
   const deviceRegistry = createDeviceRegistryService({ deviceRepo, claimRepo: deviceRepo, gymos, config, logger });
-  const attendance = createAttendanceService({ deviceRepo, attendanceRepo, mappingRepo, outboxRepo, rabbitQueue, telemetryRepo, gymos, logger });
+  const attendance = createAttendanceService({ deviceRepo, attendanceRepo, mappingRepo, outboxRepo, rabbitQueue, telemetryRepo, gymos, config, logger });
   const heartbeat = createHeartbeatService({ deviceRepo, heartbeatRepo, alertRepo, gymos, config, logger });
-  const healthService = createHealthService({ deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, alertRepo, pool, rabbitQueue, startedAt });
+  const healthService = createHealthService({ deviceRepo, attendanceRepo, telemetryRepo, heartbeatRepo, alertRepo, pool, rabbitQueue, config, startedAt });
   const alertService = createAlertService({ alertRepo });
   const commandService = createCommandQueueService({ commandRepo, deviceRepo, registry, config, logger });
   const outbox = createOutboxService({ outboxRepo, rabbitQueue, gymos, config, logger });
@@ -80,6 +80,7 @@ export async function buildApp(overrides = {}) {
     logger: false,
     bodyLimit: config.MAX_BODY_BYTES,
     trustProxy: true,
+    routerOptions: { caseSensitive: false },
     genReqId: (req) => req.headers["x-request-id"] || undefined,
   });
   // Apply middleware directly on the instance so the route plugin (a child)
